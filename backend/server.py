@@ -737,7 +737,7 @@ async def download_resume(request: Request, cid: str, authorization: str = Heade
         except Exception:
             raise HTTPException(status_code=502, detail="Resume storage unavailable")
     return StarletteResponse(content=data, media_type=resume.get("content_type") or ctype,
-                             headers={"Content-Disposition": f'inline; filename="{fname}"', "X-Content-Type-Options": "nosniff"})
+                             headers={"Content-Disposition": f'{"attachment" if download else "inline"}; filename="{fname}"', "X-Content-Type-Options": "nosniff"})
 
 @api.post("/candidates/{cid}/updates")
 async def add_update(cid: str, body: UpdateBody, user: dict = Depends(require_roles("hr", "admin"))):
@@ -1461,3 +1461,544 @@ async def startup():
 @app.on_event("shutdown")
 async def shutdown():
     client.close()
+
+
+# ===================== DRIVER ONBOARDING (separate from candidates) =====================
+import re as _re
+import uuid as _uuid
+import secrets as _secrets
+from datetime import datetime as _dt, timezone as _tz
+from typing import Optional
+from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Form
+from fastapi.responses import Response
+from pydantic import BaseModel
+from bson import ObjectId
+
+drivers_api = APIRouter(prefix="/api")
+driver_fs = AsyncIOMotorGridFSBucket(db, bucket_name="driver_docs")
+
+DRIVER_BRANCHES = ["Tirupur", "Bangalore", "Coimbatore", "Chennai"]
+DRIVER_STATUSES = ["New", "Onboarding Sent", "Documents Submitted", "Verified", "Active", "Rejected"]
+DRIVER_DOC_TYPES = ["photo", "licence_front", "licence_back", "badge", "aadhaar_front",
+                    "aadhaar_back", "pan", "passbook", "police_verification"]
+DRIVER_REQUIRED_DOCS = ["photo", "licence_front", "aadhaar_front", "passbook"]
+DRIVER_FIELDS = ["name", "phone", "alt_phone", "branch", "address", "dob", "licence_no",
+                 "licence_expiry", "badge_no", "aadhaar_no", "pan_no", "bank_name",
+                 "bank_account", "ifsc", "emergency_name", "emergency_relation",
+                 "emergency_phone", "experience", "previous_platform", "notes"]
+
+
+def _dnow():
+    return _dt.now(_tz.utc).isoformat()
+
+
+def _dphone(p):
+    digits = _re.sub(r"\D", "", p or "")
+    return digits[-10:] if len(digits) >= 10 else digits
+
+
+def _dclean(d):
+    if d:
+        d.pop("_id", None)
+    return d
+
+
+class DriverBody(BaseModel):
+    name: str
+    phone: str
+    alt_phone: Optional[str] = None
+    branch: Optional[str] = None
+    address: Optional[str] = None
+    dob: Optional[str] = None
+    licence_no: Optional[str] = None
+    licence_expiry: Optional[str] = None
+    badge_no: Optional[str] = None
+    aadhaar_no: Optional[str] = None
+    pan_no: Optional[str] = None
+    bank_name: Optional[str] = None
+    bank_account: Optional[str] = None
+    ifsc: Optional[str] = None
+    emergency_name: Optional[str] = None
+    emergency_relation: Optional[str] = None
+    emergency_phone: Optional[str] = None
+    experience: Optional[str] = None
+    previous_platform: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class DriverOnboardBody(BaseModel):
+    alt_phone: Optional[str] = None
+    branch: Optional[str] = None
+    address: Optional[str] = None
+    dob: Optional[str] = None
+    licence_no: Optional[str] = None
+    licence_expiry: Optional[str] = None
+    badge_no: Optional[str] = None
+    aadhaar_no: Optional[str] = None
+    pan_no: Optional[str] = None
+    bank_name: Optional[str] = None
+    bank_account: Optional[str] = None
+    ifsc: Optional[str] = None
+    emergency_name: Optional[str] = None
+    emergency_relation: Optional[str] = None
+    emergency_phone: Optional[str] = None
+    experience: Optional[str] = None
+    previous_platform: Optional[str] = None
+
+
+class DriverStatusBody(BaseModel):
+    status: str
+    note: Optional[str] = None
+
+
+def _body_dict(body):
+    return body.model_dump() if hasattr(body, "model_dump") else body.dict()
+
+
+# ---------- Staff routes ----------
+@drivers_api.get("/drivers")
+async def list_drivers(branch: Optional[str] = None, status: Optional[str] = None,
+                       q: Optional[str] = None, user: dict = Depends(get_current_user)):
+    query = {}
+    if branch:
+        query["branch"] = branch
+    if status:
+        query["status"] = status
+    if q:
+        rx = {"$regex": _re.escape(q), "$options": "i"}
+        query["$or"] = [{"name": rx}, {"phone": rx}, {"licence_no": rx}]
+    return await db.drivers.find(query, {"_id": 0}).sort("updated_at", -1).to_list(2000)
+
+
+@drivers_api.get("/drivers/meta")
+async def drivers_meta(user: dict = Depends(get_current_user)):
+    counts = {s: await db.drivers.count_documents({"status": s}) for s in DRIVER_STATUSES}
+    counts["Total"] = await db.drivers.count_documents({})
+    return {"branches": DRIVER_BRANCHES, "statuses": DRIVER_STATUSES,
+            "doc_types": DRIVER_DOC_TYPES, "required_docs": DRIVER_REQUIRED_DOCS, "counts": counts}
+
+
+@drivers_api.post("/drivers")
+async def create_driver(body: DriverBody, user: dict = Depends(require_roles("hr", "admin"))):
+    data = _body_dict(body)
+    data["phone"] = _dphone(data["phone"])
+    if len(data["phone"]) != 10:
+        raise HTTPException(status_code=400, detail="Enter a valid 10-digit mobile number")
+    existing = await db.drivers.find_one({"phone": data["phone"]}, {"_id": 0})
+    if existing:
+        raise HTTPException(status_code=409, detail={"message": "Driver already exists", "driver": existing})
+    ts = _dnow()
+    doc = {**data, "id": str(_uuid.uuid4()), "status": "New", "documents": {}, "doc_reasons": {},
+           "status_history": [{"status": "New", "at": ts, "by": user.get("name", "")}],
+           "created_by": user.get("id"), "created_by_name": user.get("name", ""),
+           "created_at": ts, "updated_at": ts}
+    await db.drivers.insert_one(dict(doc))
+    await _dlog(user, "Driver Added", doc, "Mobile " + str(doc.get("phone")) + ", " + str(doc.get("branch") or "-"))
+    return _dclean(doc)
+
+
+@drivers_api.get("/drivers/{did}")
+async def get_driver(did: str, user: dict = Depends(get_current_user)):
+    d = await db.drivers.find_one({"id": did}, {"_id": 0})
+    if not d:
+        raise HTTPException(status_code=404, detail="Driver not found")
+    return d
+
+
+@drivers_api.put("/drivers/{did}")
+async def update_driver(did: str, body: DriverBody, user: dict = Depends(require_roles("hr", "admin"))):
+    d = await db.drivers.find_one({"id": did})
+    if not d:
+        raise HTTPException(status_code=404, detail="Driver not found")
+    data = _body_dict(body)
+    data["phone"] = _dphone(data["phone"])
+    dup = await db.drivers.find_one({"phone": data["phone"], "id": {"$ne": did}})
+    if dup:
+        raise HTTPException(status_code=409, detail="Another driver has this mobile number")
+    data["updated_at"] = _dnow()
+    await db.drivers.update_one({"id": did}, {"$set": data})
+    await _dlog(user, "Driver Updated", {"id": did, "name": data.get("name")}, "Details edited")
+    return await db.drivers.find_one({"id": did}, {"_id": 0})
+
+
+@drivers_api.put("/drivers/{did}/status")
+async def update_driver_status(did: str, body: DriverStatusBody, user: dict = Depends(require_roles("hr", "admin"))):
+    if body.status not in DRIVER_STATUSES:
+        raise HTTPException(status_code=400, detail="Invalid status")
+    ts = _dnow()
+    res = await db.drivers.update_one(
+        {"id": did},
+        {"$set": {"status": body.status, "updated_at": ts},
+         "$push": {"status_history": {"status": body.status, "note": body.note or "",
+                                      "at": ts, "by": user.get("name", "")}}})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Driver not found")
+    await _dlog(user, "Status Changed", await db.drivers.find_one({"id": did}), body.status + (" - " + body.note if body.note else ""))
+    return await db.drivers.find_one({"id": did}, {"_id": 0})
+
+
+@drivers_api.delete("/drivers/{did}")
+async def delete_driver(did: str, user: dict = Depends(require_roles("hr", "admin"))):
+    d = await db.drivers.find_one({"id": did})
+    if not d:
+        raise HTTPException(status_code=404, detail="Driver not found")
+    for info in (d.get("documents") or {}).values():
+        try:
+            await driver_fs.delete(ObjectId(info["file_id"]))
+        except Exception:
+            pass
+    await db.drivers.delete_one({"id": did})
+    await _dlog(user, "Driver Deleted", d, "")
+    return {"ok": True}
+
+
+@drivers_api.post("/drivers/{did}/onboard-link")
+async def driver_onboard_link(did: str, user: dict = Depends(require_roles("hr", "admin"))):
+    d = await db.drivers.find_one({"id": did})
+    if not d:
+        raise HTTPException(status_code=404, detail="Driver not found")
+    token = d.get("onboard_token") or _secrets.token_urlsafe(16)
+    updates = {"onboard_token": token, "updated_at": _dnow()}
+    push = {}
+    if d.get("status") == "New":
+        updates["status"] = "Onboarding Sent"
+        push = {"status_history": {"status": "Onboarding Sent", "at": updates["updated_at"], "by": user.get("name", "")}}
+    op = {"$set": updates}
+    if push:
+        op["$push"] = push
+    await db.drivers.update_one({"id": did}, op)
+    await _dlog(user, "Onboarding Link Sent", d, "")
+    return {"token": token, "path": f"/driver-onboard/{token}", "phone": d.get("phone"), "name": d.get("name")}
+
+
+@drivers_api.get("/drivers/{did}/doc/{doc_type}")
+async def get_driver_doc(did: str, doc_type: str, download: int = 0, user: dict = Depends(get_current_user)):
+    d = await db.drivers.find_one({"id": did})
+    info = ((d or {}).get("documents") or {}).get(doc_type)
+    if not info:
+        raise HTTPException(status_code=404, detail="Document not found")
+    stream = await driver_fs.open_download_stream(ObjectId(info["file_id"]))
+    data = await stream.read()
+    return Response(content=data, media_type=info.get("content_type") or "application/octet-stream",
+                    headers={"Content-Disposition": f'inline; filename="{info.get("filename", doc_type)}"'})
+
+
+# ---------- Public onboarding routes (driver opens WhatsApp link) ----------
+async def _driver_by_token(token: str):
+    d = await db.drivers.find_one({"onboard_token": token})
+    if not d:
+        raise HTTPException(status_code=404, detail="Invalid or expired link")
+    return d
+
+
+@drivers_api.get("/driver-onboard/{token}")
+async def driver_onboard_get(token: str):
+    d = await _driver_by_token(token)
+    out = {k: d.get(k) for k in DRIVER_FIELDS}
+    out["documents"] = {k: {"filename": v.get("filename")} for k, v in (d.get("documents") or {}).items()}
+    out["doc_reasons"] = d.get("doc_reasons") or {}
+    out["submitted"] = bool(d.get("onboard_submitted_at"))
+    out["branches"] = DRIVER_BRANCHES
+    out["doc_types"] = DRIVER_DOC_TYPES
+    out["required_docs"] = DRIVER_REQUIRED_DOCS
+    return out
+
+
+@drivers_api.post("/driver-onboard/{token}")
+async def driver_onboard_save(token: str, body: DriverOnboardBody):
+    d = await _driver_by_token(token)
+    if d.get("status") in ("Verified", "Active"):
+        raise HTTPException(status_code=400, detail="Your details are already verified")
+    data = {k: v for k, v in _body_dict(body).items() if v is not None}
+    data["updated_at"] = _dnow()
+    await db.drivers.update_one({"id": d["id"]}, {"$set": data})
+    return {"ok": True}
+
+
+@drivers_api.post("/driver-onboard/{token}/doc")
+async def driver_onboard_doc(token: str, doc_type: str = Form(...),
+                             reason: Optional[str] = Form(None),
+                             file: Optional[UploadFile] = File(None)):
+    d = await _driver_by_token(token)
+    if doc_type not in DRIVER_DOC_TYPES:
+        raise HTTPException(status_code=400, detail="Invalid document type")
+    old = (d.get("documents") or {}).get(doc_type)
+    if file is not None and file.filename:
+        ctype = file.content_type or ""
+        if not (ctype.startswith("image/") or ctype == "application/pdf"):
+            raise HTTPException(status_code=400, detail="Only images or PDF allowed")
+        data = await file.read()
+        if len(data) > 10 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail="File too large (max 10 MB)")
+        if old:
+            try:
+                await driver_fs.delete(ObjectId(old["file_id"]))
+            except Exception:
+                pass
+        fid = await driver_fs.upload_from_stream(
+            file.filename, data, metadata={"driver_id": d["id"], "doc_type": doc_type, "content_type": ctype})
+        await db.drivers.update_one({"id": d["id"]}, {
+            "$set": {f"documents.{doc_type}": {"file_id": str(fid), "filename": file.filename,
+                                                "content_type": ctype, "uploaded_at": _dnow()},
+                     "updated_at": _dnow()},
+            "$unset": {f"doc_reasons.{doc_type}": ""}})
+        return {"ok": True, "filename": file.filename}
+    if reason and reason.strip():
+        if old:
+            try:
+                await driver_fs.delete(ObjectId(old["file_id"]))
+            except Exception:
+                pass
+        await db.drivers.update_one({"id": d["id"]}, {
+            "$set": {f"doc_reasons.{doc_type}": reason.strip(), "updated_at": _dnow()},
+            "$unset": {f"documents.{doc_type}": ""}})
+        return {"ok": True, "reason": reason.strip()}
+    raise HTTPException(status_code=400, detail="Upload a file or give a reason")
+
+
+@drivers_api.post("/driver-onboard/{token}/submit")
+async def driver_onboard_submit(token: str):
+    d = await _driver_by_token(token)
+    docs = d.get("documents") or {}
+    reasons = d.get("doc_reasons") or {}
+    missing = [t for t in DRIVER_REQUIRED_DOCS if t not in docs and t not in reasons]
+    if missing:
+        raise HTTPException(status_code=400, detail={"message": "Missing documents", "missing": missing})
+    ts = _dnow()
+    op = {"$set": {"status": "Documents Submitted", "onboard_submitted_at": ts, "updated_at": ts}}
+    if d.get("status") != "Documents Submitted":
+        op["$push"] = {"status_history": {"status": "Documents Submitted", "at": ts, "by": d.get("name", "Driver")}}
+    await db.drivers.update_one({"id": d["id"]}, op)
+    await _dlog({"name": d.get("name", "Driver")}, "Documents Submitted", d, "Driver submitted onboarding form")
+    return {"ok": True}
+
+
+# ---------- Driver activity log ----------
+from datetime import timedelta as _td
+
+
+async def _dlog(user, action, driver=None, details=""):
+    try:
+        await db.driver_activity.insert_one({
+            "id": str(_uuid.uuid4()), "at": _dnow(),
+            "user_id": (user or {}).get("id"), "user_name": (user or {}).get("name", ""),
+            "action": action, "driver_id": (driver or {}).get("id"),
+            "driver_name": (driver or {}).get("name"), "details": details or ""})
+    except Exception:
+        pass
+
+
+@drivers_api.get("/driver-activity")
+async def driver_activity(q: Optional[str] = None, action: Optional[str] = None,
+                          user: dict = Depends(get_current_user)):
+    query = {}
+    if action:
+        query["action"] = action
+    if q:
+        rx = {"$regex": _re.escape(q), "$options": "i"}
+        query["$or"] = [{"driver_name": rx}, {"user_name": rx}, {"details": rx}]
+    return await db.driver_activity.find(query, {"_id": 0}).sort("at", -1).to_list(500)
+
+
+# ---------- Driver dashboard ----------
+_DSUM = {"_id": 0, "id": 1, "name": 1, "phone": 1, "branch": 1, "status": 1, "created_at": 1,
+         "updated_at": 1, "created_by_name": 1, "licence_expiry": 1}
+
+
+@drivers_api.get("/driver-dashboard")
+async def driver_dashboard(user: dict = Depends(get_current_user)):
+    counts = {s: await db.drivers.count_documents({"status": s}) for s in DRIVER_STATUSES}
+    counts["Total"] = await db.drivers.count_documents({})
+    by_branch = {b: 0 for b in DRIVER_BRANCHES}
+    async for r in db.drivers.aggregate([{"$group": {"_id": "$branch", "n": {"$sum": 1}}}]):
+        by_branch[r["_id"] or "Not set"] = r["n"]
+    now = _dt.now(_tz.utc)
+    today = now.strftime("%Y-%m-%d")
+    soon = (now + _td(days=30)).strftime("%Y-%m-%d")
+    return {
+        "counts": counts,
+        "by_branch": by_branch,
+        "this_month": await db.drivers.count_documents({"created_at": {"$regex": "^" + now.strftime("%Y-%m")}}),
+        "licence_expiring": await db.drivers.count_documents({"licence_expiry": {"$gte": today, "$lte": soon}}),
+        "licence_expired": await db.drivers.count_documents({"licence_expiry": {"$gt": "", "$lt": today}}),
+        "recent": await db.drivers.find({}, _DSUM).sort("created_at", -1).to_list(8),
+        "pending": await db.drivers.find({"status": "Documents Submitted"}, _DSUM).sort("updated_at", -1).to_list(8),
+    }
+
+
+# ---------- Driver approvals ----------
+class DriverDecisionBody(BaseModel):
+    decision: str
+    note: Optional[str] = None
+
+
+@drivers_api.get("/driver-approvals")
+async def driver_approvals(user: dict = Depends(require_roles("management", "admin"))):
+    return await db.drivers.find({"status": "Documents Submitted"}, {"_id": 0}).sort("updated_at", -1).to_list(500)
+
+
+@drivers_api.post("/drivers/{did}/decision")
+async def driver_decision(did: str, body: DriverDecisionBody,
+                          user: dict = Depends(require_roles("management", "admin"))):
+    mapping = {"Approve": "Verified", "Reject": "Rejected", "Send Back": "Onboarding Sent"}
+    if body.decision not in mapping:
+        raise HTTPException(status_code=400, detail="Invalid decision")
+    d = await db.drivers.find_one({"id": did})
+    if not d:
+        raise HTTPException(status_code=404, detail="Driver not found")
+    ts = _dnow()
+    new_status = mapping[body.decision]
+    op = {"$set": {"status": new_status, "updated_at": ts,
+                   "approval": {"decision": body.decision, "note": body.note or "",
+                                "by": user.get("name", ""), "at": ts}},
+          "$push": {"status_history": {"status": new_status, "at": ts, "by": user.get("name", ""),
+                                       "note": body.decision + (": " + body.note if body.note else "")}}}
+    if body.decision == "Send Back":
+        op["$unset"] = {"onboard_submitted_at": ""}
+    await db.drivers.update_one({"id": did}, op)
+    await _dlog(user, "Driver " + body.decision, d, body.note or "")
+    return await db.drivers.find_one({"id": did}, {"_id": 0})
+
+
+# ---------- Driver HR monitoring ----------
+@drivers_api.get("/driver-monitoring")
+async def driver_monitoring(user: dict = Depends(require_roles("management", "admin"))):
+    out = []
+    async for u in db.users.find({"role": {"$in": ["hr", "admin"]}}, {"_id": 0, "id": 1, "name": 1, "role": 1}):
+        base = {"created_by": u.get("id")}
+        out.append({
+            "id": u.get("id"), "name": u.get("name"), "role": u.get("role"),
+            "added": await db.drivers.count_documents(base),
+            "link_sent": await db.drivers.count_documents({**base, "status_history.status": "Onboarding Sent"}),
+            "submitted": await db.drivers.count_documents({**base, "status_history.status": "Documents Submitted"}),
+            "verified": await db.drivers.count_documents({**base, "status_history.status": "Verified"}),
+            "active": await db.drivers.count_documents({**base, "status": "Active"}),
+            "rejected": await db.drivers.count_documents({**base, "status": "Rejected"}),
+        })
+    out.sort(key=lambda r: r["added"], reverse=True)
+    return out
+
+
+# ---------- Driver jobs ----------
+class DriverJobBody(BaseModel):
+    title: str
+    branch: Optional[str] = None
+    vehicle_type: Optional[str] = None
+    openings: Optional[int] = 1
+    salary: Optional[str] = None
+    description: Optional[str] = None
+    status: Optional[str] = "Open"
+
+
+class DriverJobLink(BaseModel):
+    job_id: Optional[str] = None
+
+
+@drivers_api.get("/driver-jobs")
+async def list_driver_jobs(user: dict = Depends(get_current_user)):
+    jobs = await db.driver_jobs.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    for j in jobs:
+        j["linked"] = await db.drivers.count_documents({"job_id": j["id"]})
+        j["filled"] = await db.drivers.count_documents({"job_id": j["id"], "status": "Active"})
+    return jobs
+
+
+@drivers_api.post("/driver-jobs")
+async def create_driver_job(body: DriverJobBody, user: dict = Depends(require_roles("hr", "admin"))):
+    ts = _dnow()
+    doc = {**_body_dict(body), "id": str(_uuid.uuid4()), "created_by": user.get("id"),
+           "created_by_name": user.get("name", ""), "created_at": ts, "updated_at": ts}
+    await db.driver_jobs.insert_one(dict(doc))
+    await _dlog(user, "Job Created", None, body.title)
+    doc.pop("_id", None)
+    return doc
+
+
+@drivers_api.put("/driver-jobs/{jid}")
+async def update_driver_job(jid: str, body: DriverJobBody, user: dict = Depends(require_roles("hr", "admin"))):
+    data = {**_body_dict(body), "updated_at": _dnow()}
+    res = await db.driver_jobs.update_one({"id": jid}, {"$set": data})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Job not found")
+    await db.drivers.update_many({"job_id": jid}, {"$set": {"job_title": body.title}})
+    await _dlog(user, "Job Updated", None, body.title)
+    return await db.driver_jobs.find_one({"id": jid}, {"_id": 0})
+
+
+@drivers_api.delete("/driver-jobs/{jid}")
+async def delete_driver_job(jid: str, user: dict = Depends(require_roles("hr", "admin"))):
+    j = await db.driver_jobs.find_one({"id": jid})
+    if not j:
+        raise HTTPException(status_code=404, detail="Job not found")
+    await db.drivers.update_many({"job_id": jid}, {"$unset": {"job_id": "", "job_title": ""}})
+    await db.driver_jobs.delete_one({"id": jid})
+    await _dlog(user, "Job Deleted", None, j.get("title", ""))
+    return {"ok": True}
+
+
+@drivers_api.put("/drivers/{did}/job")
+async def link_driver_job(did: str, body: DriverJobLink, user: dict = Depends(require_roles("hr", "admin"))):
+    d = await db.drivers.find_one({"id": did})
+    if not d:
+        raise HTTPException(status_code=404, detail="Driver not found")
+    if body.job_id:
+        j = await db.driver_jobs.find_one({"id": body.job_id})
+        if not j:
+            raise HTTPException(status_code=404, detail="Job not found")
+        await db.drivers.update_one({"id": did}, {"$set": {"job_id": j["id"], "job_title": j["title"], "updated_at": _dnow()}})
+        await _dlog(user, "Job Linked", d, j["title"])
+    else:
+        await db.drivers.update_one({"id": did}, {"$unset": {"job_id": "", "job_title": ""}})
+        await _dlog(user, "Job Unlinked", d, "")
+    return await db.drivers.find_one({"id": did}, {"_id": 0})
+
+
+@drivers_api.post("/drivers/{did}/doc")
+async def staff_upload_driver_doc(did: str, doc_type: str = Form(...), file: UploadFile = File(...),
+                                  user: dict = Depends(require_roles("hr", "admin"))):
+    d = await db.drivers.find_one({"id": did})
+    if not d:
+        raise HTTPException(status_code=404, detail="Driver not found")
+    if doc_type not in DRIVER_DOC_TYPES:
+        raise HTTPException(status_code=400, detail="Invalid document type")
+    ctype = file.content_type or ""
+    if not (ctype.startswith("image/") or ctype == "application/pdf"):
+        raise HTTPException(status_code=400, detail="Only images or PDF allowed")
+    data = await file.read()
+    if len(data) > 10 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File too large (max 10 MB)")
+    old = (d.get("documents") or {}).get(doc_type)
+    if old:
+        try:
+            await driver_fs.delete(ObjectId(old["file_id"]))
+        except Exception:
+            pass
+    fid = await driver_fs.upload_from_stream(file.filename, data, metadata={
+        "driver_id": did, "doc_type": doc_type, "content_type": ctype, "uploaded_by": user.get("id")})
+    ts = _dnow()
+    await db.drivers.update_one({"id": did}, {
+        "$set": {f"documents.{doc_type}": {"file_id": str(fid), "filename": file.filename, "content_type": ctype,
+                                            "uploaded_at": ts, "uploaded_by": user.get("name", "")},
+                 "updated_at": ts},
+        "$unset": {f"doc_reasons.{doc_type}": ""}})
+    await _dlog(user, "Document Uploaded", d, doc_type)
+    return await db.drivers.find_one({"id": did}, {"_id": 0})
+
+
+@drivers_api.delete("/drivers/{did}/doc/{doc_type}")
+async def staff_delete_driver_doc(did: str, doc_type: str, user: dict = Depends(require_roles("hr", "admin"))):
+    d = await db.drivers.find_one({"id": did})
+    info = ((d or {}).get("documents") or {}).get(doc_type)
+    if not info:
+        raise HTTPException(status_code=404, detail="Document not found")
+    try:
+        await driver_fs.delete(ObjectId(info["file_id"]))
+    except Exception:
+        pass
+    await db.drivers.update_one({"id": did}, {"$unset": {f"documents.{doc_type}": ""}, "$set": {"updated_at": _dnow()}})
+    await _dlog(user, "Document Deleted", d, doc_type)
+    return await db.drivers.find_one({"id": did}, {"_id": 0})
+
+
+app.include_router(drivers_api)
+# =================== END DRIVER ONBOARDING ===================

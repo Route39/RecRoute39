@@ -3,7 +3,7 @@ import axios from "axios";
 const API = `${process.env.REACT_APP_BACKEND_URL}/api`;
 
 // Pages that must open without login (shared links).
-export const PUBLIC_PATHS = ["/onboard", "/login", "/forgot-password", "/reset-password"];
+export const PUBLIC_PATHS = ["/onboard", "/driver-onboard", "/login", "/forgot-password", "/reset-password"];
 export const isPublicPath = (path = window.location.pathname) =>
   PUBLIC_PATHS.some((p) => path === p || path.startsWith(p + "/"));
 

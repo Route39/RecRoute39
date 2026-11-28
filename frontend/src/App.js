@@ -14,6 +14,15 @@ import Jobs from "@/pages/Jobs";
 import ActivityLog from "@/pages/ActivityLog";
 import OnboardForm from "@/pages/OnboardForm";
 import OnboardingPage from "@/pages/Onboarding";
+import Drivers from "@/pages/Drivers";
+import DriverProfile from "@/pages/DriverProfile";
+import DriverOnboardForm from "@/pages/DriverOnboardForm";
+import DriverDashboard from "@/pages/DriverDashboard";
+import DriverApprovals from "@/pages/DriverApprovals";
+import DriverMonitoring from "@/pages/DriverMonitoring";
+import DriverJobs from "@/pages/DriverJobs";
+import DriverOnboardingList from "@/pages/DriverOnboardingList";
+import DriverActivity from "@/pages/DriverActivity";
 import { Loader2 } from "lucide-react";
 
 function Protected({ children, roles }) {
@@ -32,6 +41,7 @@ function AppRoutes() {
       <Route path="/reset-password" element={<ResetPassword />} />
       <Route path="/onboard" element={<OnboardForm />} />
       <Route path="/onboard/:token" element={<OnboardForm />} />
+      <Route path="/driver-onboard/:token" element={<DriverOnboardForm />} />
       <Route path="/dashboard" element={<Protected><Dashboard /></Protected>} />
       <Route path="/candidates" element={<Protected><Candidates /></Protected>} />
       <Route path="/candidates/:id" element={<Protected><CandidateProfile /></Protected>} />
@@ -39,6 +49,14 @@ function AppRoutes() {
       <Route path="/monitoring" element={<Protected roles={["management", "admin"]}><Monitoring /></Protected>} />
       <Route path="/jobs" element={<Protected><Jobs /></Protected>} />
       <Route path="/activity" element={<Protected><ActivityLog /></Protected>} />
+      <Route path="/driver/dashboard" element={<Protected><DriverDashboard /></Protected>} />
+      <Route path="/driver/approvals" element={<Protected roles={["management", "admin"]}><DriverApprovals /></Protected>} />
+      <Route path="/driver/monitoring" element={<Protected roles={["management", "admin"]}><DriverMonitoring /></Protected>} />
+      <Route path="/driver/jobs" element={<Protected><DriverJobs /></Protected>} />
+      <Route path="/driver/onboarding" element={<Protected><DriverOnboardingList /></Protected>} />
+      <Route path="/driver/activity" element={<Protected><DriverActivity /></Protected>} />
+      <Route path="/drivers" element={<Protected><Drivers /></Protected>} />
+      <Route path="/drivers/:id" element={<Protected><DriverProfile /></Protected>} />
       <Route path="/onboarding" element={<Protected><OnboardingPage /></Protected>} />
       <Route path="*" element={<Navigate to="/dashboard" replace />} />
     </Routes>
@@ -55,6 +73,7 @@ export default function App() {
         <Routes>
           <Route path="/onboard" element={<OnboardForm />} />
           <Route path="/onboard/:token" element={<OnboardForm />} />
+          <Route path="/driver-onboard/:token" element={<DriverOnboardForm />} />
         </Routes>
       </BrowserRouter>
     );

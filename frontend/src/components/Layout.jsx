@@ -1,8 +1,9 @@
+import { Fragment } from "react";
 import { useEffect, useRef, useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { api, timeAgo } from "@/lib/api";
-import { LayoutDashboard, Users, ClipboardCheck, Activity, Briefcase, ShieldCheck, LogOut, Menu, X, Plus, Route, Search, Bell, ChevronDown, PanelLeftClose, PanelLeft, User } from "lucide-react";
+import { LayoutDashboard, Users, ClipboardCheck, Activity, Briefcase, ShieldCheck, LogOut, Menu, X, Plus, Route, Search, Bell, ChevronDown, PanelLeftClose, PanelLeft, User, Truck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -18,6 +19,13 @@ const NAV = [
   { to: "/jobs", label: "Jobs", icon: Briefcase, roles: ["hr", "management", "admin"] },
   { to: "/onboarding", label: "Onboarding", icon: User, roles: ["hr", "management", "admin"] },
   { to: "/activity", label: "Activity Log", icon: ShieldCheck, roles: ["hr", "management", "admin"] },
+  { to: "/driver/dashboard", label: "Driver Dashboard", icon: LayoutDashboard, roles: ["hr", "management", "admin"] },
+  { to: "/drivers", label: "Drivers", icon: Truck, roles: ["hr", "management", "admin"] },
+  { to: "/driver/approvals", label: "Driver Approvals", icon: ClipboardCheck, roles: ["management", "admin"] },
+  { to: "/driver/monitoring", label: "Driver HR Monitoring", icon: Activity, roles: ["management", "admin"] },
+  { to: "/driver/jobs", label: "Driver Jobs", icon: Briefcase, roles: ["hr", "management", "admin"] },
+  { to: "/driver/onboarding", label: "Driver Onboarding", icon: User, roles: ["hr", "management", "admin"] },
+  { to: "/driver/activity", label: "Driver Activity Log", icon: ShieldCheck, roles: ["hr", "management", "admin"] },
 ];
 
 function Logo({ collapsed }) {
@@ -108,7 +116,7 @@ export default function Layout({ children }) {
         </div>
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
           {links.map((n) => (
-            <NavLink
+            <Fragment key={"sec-" + n.to}>{n.to === "/dashboard" && <div className="nav-section-heading px-3 pt-2 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 whitespace-nowrap overflow-hidden">Candidates</div>}{n.to === "/driver/dashboard" && <div className="nav-section-heading mt-3 pt-3 border-t border-slate-200 px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400 whitespace-nowrap overflow-hidden">Drivers</div>}<NavLink
               key={n.to}
               to={n.to}
               data-testid={`nav-${n.label.toLowerCase().replace(/ /g, "-")}`}
@@ -127,7 +135,7 @@ export default function Layout({ children }) {
                   {!collapsed && <span className="truncate">{n.label}</span>}
                 </>
               )}
-            </NavLink>
+            </NavLink></Fragment>
           ))}
         </nav>
         <div className="p-3 border-t border-slate-200 hidden lg:block">
