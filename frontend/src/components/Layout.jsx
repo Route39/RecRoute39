@@ -34,8 +34,8 @@ function Logo({ collapsed }) {
       <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center text-white shadow-sm shadow-blue-500/30 shrink-0">
         <Route className="w-5 h-5" />
       </div>
-      {!collapsed && (
-        <div className="min-w-0">
+      {(
+        <div className={`min-w-0 ${collapsed ? "lg:hidden" : ""}`}>
           <div className="font-display font-extrabold text-slate-900 leading-none tracking-tight">RecRoute<span className="text-blue-600">39</span></div>
           <div className="text-[10px] text-slate-400 tracking-wide mt-0.5">Recruit • Track • Hire</div>
         </div>
@@ -110,7 +110,7 @@ export default function Layout({ children }) {
   return (
     <div className="min-h-screen flex bg-slate-50">
       {/* Sidebar */}
-      <aside className={`fixed lg:static z-40 inset-y-0 left-0 bg-white border-r border-slate-200 flex flex-col transition-all duration-300 ${collapsed ? "lg:w-[76px]" : "lg:w-64"} w-64 ${open ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}`}>
+      <aside className={`fixed lg:sticky lg:top-0 lg:h-screen z-40 inset-y-0 left-0 bg-white border-r border-slate-200 flex flex-col transition-all duration-300 ${collapsed ? "lg:w-[76px]" : "lg:w-64"} w-64 ${open ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}`}>
         <div className={`h-16 flex items-center border-b border-slate-200 ${collapsed ? "lg:justify-center px-3" : "px-5"}`}>
           <Logo collapsed={collapsed} />
         </div>
@@ -132,7 +132,7 @@ export default function Layout({ children }) {
                 <>
                   {isActive && <span className="absolute left-0 top-1/2 -translate-y-1/2 h-6 w-1 rounded-r-full bg-blue-600" />}
                   <n.icon className="w-[18px] h-[18px] shrink-0" />
-                  {!collapsed && <span className="truncate">{n.label}</span>}
+                  <span className={`truncate ${collapsed ? "lg:hidden" : ""}`}>{n.label}</span>
                 </>
               )}
             </NavLink></Fragment>
@@ -166,6 +166,7 @@ export default function Layout({ children }) {
                     </button>))}
                 </div>)}
             </form>
+            <Button variant="ghost" size="icon" className="sm:hidden shrink-0" onClick={() => navigate("/candidates")} title="Search"><Search className="w-5 h-5" /></Button>
           </div>
 
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
@@ -209,7 +210,7 @@ export default function Layout({ children }) {
                   )}
                 </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-80 bg-white">
+              <DropdownMenuContent align="end" className="w-[calc(100vw-2rem)] sm:w-80 bg-white">
                 <DropdownMenuLabel className="flex items-center justify-between">
                   Notifications
                   <span className="text-xs font-normal text-slate-400">
@@ -255,6 +256,13 @@ export default function Layout({ children }) {
                   <div className="text-xs font-normal text-blue-600 capitalize mt-0.5">{user?.role}</div>
                 </DropdownMenuLabel>
                 <DropdownMenuSeparator />
+                {user?.role === "admin" && (
+                  <div className="md:hidden">
+                    <DropdownMenuItem onClick={() => setViewRole(null)} className="cursor-pointer">View as Admin{!viewRole ? " ✓" : ""}</DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => setViewRole("hr")} className="cursor-pointer">View as HR{viewRole === "hr" ? " ✓" : ""}</DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                  </div>
+                )}
                 {/* Dashboard option hidden per request
                 <DropdownMenuItem onClick={() => navigate("/dashboard")} className="cursor-pointer"><User className="w-4 h-4 mr-2" /> Dashboard</DropdownMenuItem>
                 <DropdownMenuSeparator />

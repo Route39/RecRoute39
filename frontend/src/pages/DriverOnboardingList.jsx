@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api } from "@/lib/api";
+import { api, formatDateTime } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { Skeleton, EmptyState, InitialsAvatar } from "@/components/Primitives";
 import { Input } from "@/components/ui/input";
-import { Send, Copy, Eye, Search, UserCheck } from "lucide-react";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Send, Copy, Search, UserCheck, MapPin, FileText } from "lucide-react";
 import { toast } from "sonner";
-import { BRANCHES, DOC_LABELS, DriverStatus, errMsg, onboardUrl, waLink, SEL } from "@/components/DriverBits";
+import { BRANCHES, DOC_LABELS, DriverStatus, errMsg, onboardUrl, waLink } from "@/components/DriverBits";
 
 const REQUIRED = ["photo", "licence_front", "aadhaar_front", "passbook"];
 const TABS = [
@@ -16,8 +17,6 @@ const TABS = [
   ["submitted", "Submitted", (d) => d.status === "Documents Submitted"],
   ["done", "Verified / Active", (d) => ["Verified", "Active"].includes(d.status)],
 ];
-const fmt = (v) => (v ? new Date(v).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "—");
-const BTN = "inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900";
 
 export default function DriverOnboardingList() {
   const navigate = useNavigate();
@@ -26,7 +25,7 @@ export default function DriverOnboardingList() {
   const [rows, setRows] = useState(null);
   const [tab, setTab] = useState("all");
   const [q, setQ] = useState("");
-  const [branch, setBranch] = useState("");
+  const [branch, setBranch] = useState("all");
 
   const load = () => api.get("/drivers").then((r) => setRows(r.data)).catch((e) => { toast.error(errMsg(e)); setRows([]); });
   useEffect(() => { load(); }, []);
@@ -40,90 +39,90 @@ export default function DriverOnboardingList() {
     } catch (e) { toast.error(errMsg(e)); }
   };
 
-  const all = (rows || []).filter((d) => d.status !== "Rejected");
-  const ql = q.toLowerCase();
+  const all = (rows || []).filter((d) => !["Rejected", "Relieved"].includes(d.status));
+  const ql = q.trim().toLowerCase();
   const tabFn = TABS.find((t) => t[0] === tab)[2];
-  const list = all.filter((d) => tabFn(d) && (!branch || d.branch === branch) &&
+  const list = all.filter((d) => tabFn(d) && (branch === "all" || d.branch === branch) &&
     (!ql || (d.name || "").toLowerCase().includes(ql) || (d.phone || "").includes(ql)));
   const total = Object.keys(DOC_LABELS).length;
 
   return (
-    <div className="space-y-5 max-w-7xl">
-      <div>
-        <h1 className="text-2xl font-semibold text-slate-900">Driver Onboarding</h1>
-        <p className="text-sm text-slate-500">Track each driver's onboarding form and documents</p>
+    <div className="space-y-5">
+      <div className="animate-in-up">
+        <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900">Driver Onboarding</h1>
+        <p className="text-sm text-slate-500 mt-1">Onboarding forms and documents submitted by drivers.</p>
       </div>
 
       <div className="flex flex-wrap gap-2">
         {TABS.map(([k, l, fn]) => (
           <button key={k} onClick={() => setTab(k)}
-            className={`px-3.5 py-2 rounded-lg text-sm font-medium border transition ${tab === k ? "bg-blue-600 text-white border-blue-600" : "bg-white text-slate-600 border-slate-200 hover:border-blue-300"}`}>
+            className={`px-3.5 py-2 rounded-lg text-sm font-medium border transition ${tab === k ? "bg-blue-600 text-white border-blue-600 shadow-sm shadow-blue-500/30" : "bg-white text-slate-600 border-slate-200 hover:border-blue-300"}`}>
             {l} <span className={`ml-1 text-xs ${tab === k ? "text-blue-100" : "text-slate-400"}`}>{all.filter(fn).length}</span>
           </button>
         ))}
       </div>
 
-      <div className="flex flex-wrap gap-2">
-        <div className="relative flex-1 min-w-[200px]">
+      <div className="bg-white rounded-xl border border-slate-200/80 shadow-sm p-4 flex flex-col sm:flex-row gap-3">
+        <Select value={branch} onValueChange={setBranch}>
+          <SelectTrigger className="sm:w-48 bg-slate-50"><SelectValue /></SelectTrigger>
+          <SelectContent><SelectItem value="all">All Branches</SelectItem>{BRANCHES.map((b) => <SelectItem key={b} value={b}>{b}</SelectItem>)}</SelectContent>
+        </Select>
+        <div className="relative flex-1">
           <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name or mobile" className="pl-9" />
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search driver name or mobile..." className="pl-9" />
         </div>
-        <select value={branch} onChange={(e) => setBranch(e.target.value)} className={`${SEL} sm:w-48`}>
-          <option value="">All branches</option>{BRANCHES.map((b) => <option key={b}>{b}</option>)}
-        </select>
       </div>
 
-      {rows === null ? <Skeleton className="h-48 w-full" /> : list.length === 0 ? (
+      {!rows ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">{Array.from({ length: 6 }).map((_, i) => <Skeleton key={i} className="h-56 rounded-2xl" />)}</div>
+      ) : list.length === 0 ? (
         <EmptyState icon={UserCheck} title="No drivers here" description="Try another tab or filter." />
       ) : (
-        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
-                <th className="px-4 py-3 font-medium">Driver</th>
-                <th className="px-4 py-3 font-medium">Status</th>
-                <th className="px-4 py-3 font-medium">Documents</th>
-                <th className="px-4 py-3 font-medium">Required</th>
-                <th className="px-4 py-3 font-medium">Submitted</th>
-                <th className="px-4 py-3 font-medium text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {list.map((d) => {
-                const docs = d.documents || {}; const rs = d.doc_reasons || {};
-                const up = Object.keys(docs).length;
-                const reqOk = REQUIRED.filter((t) => docs[t] || rs[t]).length;
-                return (
-                  <tr key={d.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-2.5">
-                        <InitialsAvatar name={d.name} size="sm" />
-                        <div><div className="font-medium text-slate-900">{d.name}</div><div className="text-xs text-slate-500">{d.phone} · {d.branch || "—"}</div></div>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3"><DriverStatus status={d.status} /></td>
-                    <td className="px-4 py-3 w-44">
-                      <div className="flex items-center gap-2">
-                        <div className="flex-1 h-1.5 bg-slate-100 rounded-full"><div className="h-1.5 bg-emerald-500 rounded-full" style={{ width: `${(up / total) * 100}%` }} /></div>
-                        <span className="text-xs text-slate-600 w-10 text-right">{up}/{total}</span>
-                      </div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${reqOk === REQUIRED.length ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>{reqOk}/{REQUIRED.length}</span>
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-500">{fmt(d.onboard_submitted_at)}</td>
-                    <td className="px-4 py-3">
-                      <div className="flex justify-end gap-1.5">
-                        {canEdit && <button className={`${BTN} text-emerald-600`} title="Send on WhatsApp" onClick={() => link(d, false)}><Send className="w-4 h-4" /></button>}
-                        {canEdit && <button className={BTN} title="Copy link" onClick={() => link(d, true)}><Copy className="w-4 h-4" /></button>}
-                        <button className={BTN} title="View profile" onClick={() => navigate(`/drivers/${d.id}`)}><Eye className="w-4 h-4" /></button>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 stagger">
+          {list.map((d) => {
+            const docs = d.documents || {}; const rs = d.doc_reasons || {};
+            const up = Object.keys(docs).length;
+            const reqOk = REQUIRED.filter((t) => docs[t] || rs[t]).length;
+            return (
+              <div key={d.id} onClick={() => navigate(`/drivers/${d.id}`)}
+                className="bg-white rounded-2xl border border-slate-200/80 shadow-sm hover:shadow-md hover:border-blue-200 transition-all cursor-pointer p-5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <InitialsAvatar name={d.name} size="sm" />
+                    <div className="min-w-0">
+                      <h3 className="font-semibold text-slate-900 truncate">{d.name}</h3>
+                      <div className="flex items-center gap-1.5 mt-1 text-sm text-slate-500"><MapPin className="w-3.5 h-3.5" /><span className="truncate">{d.branch || "Branch not set"}</span></div>
+                    </div>
+                  </div>
+                  <DriverStatus status={d.status} />
+                </div>
+
+                <div className="mt-4 pt-4 border-t border-slate-100">
+                  <div className="flex items-center justify-between text-xs uppercase tracking-wide text-slate-400">
+                    <span className="inline-flex items-center gap-1"><FileText className="w-3 h-3" />Documents</span>
+                    <span className="normal-case tracking-normal text-slate-600 font-medium">{up}/{total}</span>
+                  </div>
+                  <div className="h-1.5 bg-slate-100 rounded-full mt-2"><div className="h-1.5 bg-emerald-500 rounded-full" style={{ width: `${(up / total) * 100}%` }} /></div>
+                  <div className="mt-2">
+                    <span className={`text-xs font-medium px-2 py-0.5 rounded-full ${reqOk === REQUIRED.length ? "bg-emerald-50 text-emerald-700" : "bg-amber-50 text-amber-700"}`}>Required {reqOk}/{REQUIRED.length}</span>
+                  </div>
+                </div>
+
+                <div className="mt-4">
+                  <div className="text-xs uppercase tracking-wide text-slate-400">{d.onboard_submitted_at ? "Submitted" : d.onboard_token ? "Link sent" : "Added"}</div>
+                  <div className="text-sm text-slate-600 mt-1">{formatDateTime(d.onboard_submitted_at || d.updated_at || d.created_at)}</div>
+                </div>
+
+                <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between">
+                  <span className="flex items-center gap-3">
+                    {canEdit && <button type="button" onClick={(e) => { e.stopPropagation(); link(d, false); }} className="inline-flex items-center gap-1 text-sm font-medium text-emerald-600 hover:text-emerald-700"><Send className="w-3.5 h-3.5" />WhatsApp</button>}
+                    {canEdit && <button type="button" onClick={(e) => { e.stopPropagation(); link(d, true); }} className="inline-flex items-center gap-1 text-sm font-medium text-slate-500 hover:text-slate-700"><Copy className="w-3.5 h-3.5" />Copy</button>}
+                  </span>
+                  <span className="text-sm font-medium text-blue-600">View Details →</span>
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

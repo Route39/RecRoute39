@@ -1,70 +1,85 @@
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import { Skeleton, InitialsAvatar } from "@/components/Primitives";
+import { Skeleton, EmptyState, InitialsAvatar } from "@/components/Primitives";
 import { toast } from "sonner";
+import { Users } from "lucide-react";
 import { errMsg } from "@/components/DriverBits";
 
-const COLS = [
-  ["added", "Added"], ["link_sent", "Link Sent"], ["submitted", "Submitted"],
-  ["verified", "Verified"], ["active", "Active"], ["rejected", "Rejected"],
+const METRICS = [
+  { key: "added", label: "Added", color: "text-slate-700", bar: "bg-slate-400" },
+  { key: "link_sent", label: "Link Sent", color: "text-amber-600", bar: "bg-amber-500" },
+  { key: "submitted", label: "Submitted", color: "text-blue-600", bar: "bg-blue-500" },
+  { key: "verified", label: "Verified", color: "text-indigo-600", bar: "bg-indigo-500" },
+  { key: "active", label: "Active", color: "text-emerald-600", bar: "bg-emerald-500" },
+  { key: "rejected", label: "Rejected", color: "text-rose-600", bar: "bg-rose-500" },
 ];
 
 export default function DriverMonitoring() {
   const [rows, setRows] = useState(null);
   useEffect(() => { api.get("/driver-monitoring").then((r) => setRows(r.data)).catch((e) => { toast.error(errMsg(e)); setRows([]); }); }, []);
 
-  if (rows === null) return <Skeleton className="h-64 w-full max-w-6xl" />;
-  const tot = Object.fromEntries(COLS.map(([k]) => [k, rows.reduce((a, r) => a + (r[k] || 0), 0)]));
+  const tot = rows ? Object.fromEntries(METRICS.map((m) => [m.key, rows.reduce((a, r) => a + (r[m.key] || 0), 0)])) : {};
   const conv = (r) => (r.added ? Math.round((r.active / r.added) * 100) : 0);
 
   return (
-    <div className="space-y-5 max-w-6xl">
-      <div>
-        <h1 className="text-2xl font-semibold text-slate-900">Driver HR Monitoring</h1>
-        <p className="text-sm text-slate-500">How many drivers each HR has added and moved through onboarding</p>
+    <div className="space-y-5">
+      <div className="animate-in-up">
+        <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900">Driver HR Monitoring</h1>
+        <p className="text-sm text-slate-500 mt-1">Track each HR's contribution across driver onboarding.</p>
       </div>
 
-      <div className="grid grid-cols-3 lg:grid-cols-6 gap-3">
-        {COLS.map(([k, l]) => (
-          <div key={k} className="bg-white rounded-xl border border-slate-200 p-3 shadow-sm">
-            <div className="text-xs text-slate-500">{l}</div>
-            <div className="text-xl font-semibold text-slate-900">{tot[k]}</div>
-          </div>
-        ))}
-      </div>
+      {rows && rows.length > 0 && (
+        <div className="grid grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-3 stagger">
+          {METRICS.map((m) => (
+            <div key={m.key} className="bg-white rounded-xl border border-slate-200/80 shadow-sm p-4">
+              <div className={`text-2xl font-bold font-display tabular-nums ${m.color}`}>{tot[m.key]}</div>
+              <div className="text-xs text-slate-500 mt-0.5">{m.label}</div>
+            </div>
+          ))}
+        </div>
+      )}
 
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
-              <th className="px-4 py-3 font-medium">HR</th>
-              {COLS.map(([k, l]) => <th key={k} className="px-4 py-3 font-medium text-center">{l}</th>)}
-              <th className="px-4 py-3 font-medium">Conversion</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {rows.map((r) => (
-              <tr key={r.id} className="hover:bg-slate-50">
-                <td className="px-4 py-3">
-                  <div className="flex items-center gap-2.5">
-                    <InitialsAvatar name={r.name} size="sm" />
-                    <div><div className="font-medium text-slate-900">{r.name}</div><div className="text-xs text-slate-500 capitalize">{r.role}</div></div>
+      {!rows ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">{Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-52 rounded-xl" />)}</div>
+      ) : rows.length === 0 ? (
+        <EmptyState icon={Users} title="No HR activity yet" description="Driver numbers per HR will appear here." />
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 stagger">
+          {rows.map((h) => {
+            const max = Math.max(1, h.added || 0);
+            return (
+              <div key={h.id} className="bg-white rounded-xl border border-slate-200/80 shadow-sm hover:shadow-md transition-all duration-200 p-5">
+                <div className="flex items-center gap-3 mb-5">
+                  <InitialsAvatar name={h.name} size="md" />
+                  <div className="flex-1 min-w-0">
+                    <div className="font-display font-semibold text-slate-800">{h.name}</div>
+                    <div className="text-xs text-slate-400 capitalize">{h.role}</div>
                   </div>
-                </td>
-                {COLS.map(([k]) => (
-                  <td key={k} className={`px-4 py-3 text-center font-medium ${k === "active" ? "text-emerald-700" : k === "rejected" ? "text-red-600" : "text-slate-800"}`}>{r[k]}</td>
-                ))}
-                <td className="px-4 py-3 w-40">
-                  <div className="flex items-center gap-2">
-                    <div className="flex-1 h-1.5 bg-slate-100 rounded-full"><div className="h-1.5 bg-emerald-500 rounded-full" style={{ width: `${conv(r)}%` }} /></div>
-                    <span className="text-xs font-medium text-slate-600 w-9 text-right">{conv(r)}%</span>
+                  <div className="text-right">
+                    <div className="text-2xl font-bold font-display text-blue-600 tabular-nums">{h.added || 0}</div>
+                    <div className="text-[10px] text-slate-400 uppercase tracking-wide">Drivers</div>
                   </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+                </div>
+                <div className="space-y-2.5">
+                  {METRICS.map((m) => (
+                    <div key={m.key} className="flex items-center gap-3">
+                      <div className="w-20 text-xs text-slate-500 shrink-0">{m.label}</div>
+                      <div className="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
+                        <div className={`h-full rounded-full ${m.bar} origin-left`} style={{ width: `${((h[m.key] || 0) / max) * 100}%`, animation: "grow-w 0.7s ease-out both" }} />
+                      </div>
+                      <div className={`w-6 text-right text-sm font-semibold tabular-nums ${m.color}`}>{h[m.key] || 0}</div>
+                    </div>
+                  ))}
+                </div>
+                <div className="mt-4 pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+                  <span className="text-slate-500">Conversion (Active ÷ Added)</span>
+                  <span className="font-semibold text-emerald-600">{conv(h)}%</span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

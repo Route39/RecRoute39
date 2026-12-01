@@ -1,5 +1,5 @@
 export const BRANCHES = ["Tirupur", "Bangalore", "Coimbatore", "Chennai"];
-export const DRIVER_STATUSES = ["New", "Onboarding Sent", "Documents Submitted", "Verified", "Active", "Rejected"];
+export const DRIVER_STATUSES = ["New", "Onboarding Sent", "Documents Submitted", "Verified", "Active", "Rejected", "Relieved"];
 const COLORS = {
   "New": "bg-slate-100 text-slate-700",
   "Onboarding Sent": "bg-amber-100 text-amber-800",
@@ -7,6 +7,7 @@ const COLORS = {
   "Verified": "bg-indigo-100 text-indigo-800",
   "Active": "bg-emerald-100 text-emerald-800",
   "Rejected": "bg-red-100 text-red-700",
+  "Relieved": "bg-zinc-200 text-zinc-700",
 };
 export function DriverStatus({ status }) {
   return <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium whitespace-nowrap ${COLORS[status] || COLORS.New}`}>{status || "New"}</span>;

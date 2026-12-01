@@ -950,44 +950,51 @@ async def recent_hr_updates(limit: int = 10, user: dict = Depends(get_current_us
 
 @api.get("/dashboard/stats")
 async def dashboard_stats(user: dict = Depends(get_current_user)):
-    total = await db.candidates.count_documents({})
-    counts = {}
-    for s in STATUSES:
-        counts[s] = await db.candidates.count_documents({"status": s})
-    # FIX: "Send Back" is an approval decision, not a status, so it's counted
-    # separately and added to the same counts dict the frontend reads from.
-    counts["Send Back"] = await db.candidates.count_documents({"approval.decision": "Send Back"})
-    pending = await db.candidates.find({"status": "Approval Pending"}).sort("updated_at", -1).to_list(20)
+    async def _sc():
+        return {r["_id"]: r["n"] async for r in db.candidates.aggregate([{"$group": {"_id": "$status", "n": {"$sum": 1}}}])}
+    sc, send_back, pending, activities, rnr = await asyncio.gather(
+        _sc(),
+        db.candidates.count_documents({"approval.decision": "Send Back"}),
+        db.candidates.find({"status": "Approval Pending"}).sort("updated_at", -1).to_list(20),
+        db.activities.find({}, {"_id": 0}).sort("created_at", -1).to_list(15),
+        db.candidates.count_documents({"updates.text": {"$regex": r"\brnr\b", "$options": "i"}}),
+    )
+    counts = {s: sc.get(s, 0) for s in STATUSES}
+    counts["Send Back"] = send_back
+    counts["RNR"] = rnr
     pending_list = []
     for d in pending:
-        s = candidate_summary(clean_candidate(d))
-        s["approval"] = d.get("approval")
-        pending_list.append(s)
-    activities = await db.activities.find({}, {"_id": 0}).sort("created_at", -1).to_list(15)
-    counts["RNR"] = await db.candidates.count_documents({"updates.text": {"$regex": r"\brnr\b", "$options": "i"}})
-    return {"total": total, "counts": counts, "pending_approvals": pending_list, "recent_activity": activities}
+        x = candidate_summary(clean_candidate(d))
+        x["approval"] = d.get("approval")
+        pending_list.append(x)
+    return {"total": sum(sc.values()), "counts": counts, "pending_approvals": pending_list, "recent_activity": activities}
 
 # ---------------------------------------------------------------------------
 # HR Monitoring
 # ---------------------------------------------------------------------------
 @api.get("/monitoring/hr")
 async def hr_monitoring(user: dict = Depends(require_roles("admin", "management"))):
-    hrs = await db.users.find({"role": "hr"}, {"_id": 0, "password_hash": 0, "token_version": 0}).to_list(200)
+    hrs, recent = await asyncio.gather(
+        db.users.find({"role": "hr"}, {"_id": 0, "password_hash": 0, "token_version": 0}).to_list(200),
+        db.activities.find({}, {"_id": 0}).sort("created_at", -1).to_list(25),
+    )
+    hist = lambda v: {"$sum": {"$cond": [{"$in": [v, {"$ifNull": ["$status_history.status", []]}]}, 1, 0]}}
+    cur = lambda v: {"$sum": {"$cond": [{"$eq": ["$status", v]}, 1, 0]}}
+    stats = {}
+    async for r in db.candidates.aggregate([
+        {"$match": {"assigned_hr_id": {"$in": [h["id"] for h in hrs]}}},
+        {"$group": {"_id": "$assigned_hr_id", "added": {"$sum": 1},
+                    "contacted": hist("Contacted"), "interviewed": hist("Interview"),
+                    "shortlisted": hist("Shortlisted"), "sent_for_approval": hist("Approval Pending"),
+                    "selected": cur("Selected"), "joined": cur("Joined"), "rejected": cur("Rejected")}},
+    ]):
+        stats[r["_id"]] = r
+    keys = ["added", "contacted", "interviewed", "shortlisted", "sent_for_approval", "selected", "joined", "rejected"]
     result = []
     for hr in hrs:
-        hid = hr["id"]
-        added = await db.candidates.count_documents({"assigned_hr_id": hid})
-        contacted = await db.candidates.count_documents({"assigned_hr_id": hid, "status_history.status": "Contacted"})
-        interviewed = await db.candidates.count_documents({"assigned_hr_id": hid, "status_history.status": "Interview"})
-        shortlisted = await db.candidates.count_documents({"assigned_hr_id": hid, "status_history.status": "Shortlisted"})
-        sent = await db.candidates.count_documents({"assigned_hr_id": hid, "status_history.status": "Approval Pending"})
-        selected = await db.candidates.count_documents({"assigned_hr_id": hid, "status": "Selected"})
-        joined = await db.candidates.count_documents({"assigned_hr_id": hid, "status": "Joined"})
-        rejected = await db.candidates.count_documents({"assigned_hr_id": hid, "status": "Rejected"})
-        result.append({"hr": {"id": hid, "name": hr["name"], "email": hr["email"], "avatar": hr.get("avatar"), "created_at": hr.get("created_at")},
-                       "added": added, "contacted": contacted, "interviewed": interviewed, "shortlisted": shortlisted,
-                       "sent_for_approval": sent, "selected": selected, "joined": joined, "rejected": rejected})
-    recent = await db.activities.find({}, {"_id": 0}).sort("created_at", -1).to_list(25)
+        st = stats.get(hr["id"], {})
+        result.append({"hr": {"id": hr["id"], "name": hr["name"], "email": hr["email"], "avatar": hr.get("avatar"), "created_at": hr.get("created_at")},
+                       **{k: st.get(k, 0) for k in keys}})
     return {"hrs": result, "recent": recent}
 
 # ---------------------------------------------------------------------------
@@ -1353,6 +1360,22 @@ async def ensure_index(collection, field, **kwargs):
         else:
             raise
 
+async def _soft_indexes():
+    # Adds speed indexes. Never drops anything (DB is shared with other apps).
+    specs = [
+        (db.candidates, "status"), (db.candidates, "assigned_hr_id"),
+        (db.candidates, [("updated_at", -1)]), (db.candidates, [("created_at", -1)]),
+        (db.activities, [("created_at", -1)]), (db.onboarding, [("created_at", -1)]),
+        (db.drivers, "id"), (db.drivers, "phone"), (db.drivers, "status"), (db.drivers, "created_by"),
+        (db.drivers, "onboard_token"), (db.drivers, [("updated_at", -1)]), (db.drivers, [("created_at", -1)]),
+        (db.driver_activity, [("at", -1)]),
+    ]
+    for coll, key in specs:
+        try:
+            await coll.create_index(key)
+        except Exception as e:
+            print(f"[index skipped] {coll.name} {key}: {e}")
+
 async def seed():
     await ensure_index(db.users, "email", unique=True)
     await ensure_index(db.users, "id")
@@ -1361,6 +1384,7 @@ async def seed():
     await ensure_index(db.login_attempts, "email")
     await ensure_index(db.login_attempts, "identifier")
     await ensure_index(db.password_reset_tokens, "token_hash", unique=True)
+    await _soft_indexes()
 
     admin = await ensure_user(os.environ.get("ADMIN_EMAIL", "support@route39.in"), "Route39 Admin", "admin", os.environ.get("ADMIN_PASSWORD", "Admin@123"))
     # keep admin password in sync
@@ -1478,7 +1502,7 @@ drivers_api = APIRouter(prefix="/api")
 driver_fs = AsyncIOMotorGridFSBucket(db, bucket_name="driver_docs")
 
 DRIVER_BRANCHES = ["Tirupur", "Bangalore", "Coimbatore", "Chennai"]
-DRIVER_STATUSES = ["New", "Onboarding Sent", "Documents Submitted", "Verified", "Active", "Rejected"]
+DRIVER_STATUSES = ["New", "Onboarding Sent", "Documents Submitted", "Verified", "Active", "Rejected", "Relieved"]
 DRIVER_DOC_TYPES = ["photo", "licence_front", "licence_back", "badge", "aadhaar_front",
                     "aadhaar_back", "pan", "passbook", "police_verification"]
 DRIVER_REQUIRED_DOCS = ["photo", "licence_front", "aadhaar_front", "passbook"]
@@ -1634,6 +1658,28 @@ async def update_driver_status(did: str, body: DriverStatusBody, user: dict = De
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Driver not found")
     await _dlog(user, "Status Changed", await db.drivers.find_one({"id": did}), body.status + (" - " + body.note if body.note else ""))
+    return await db.drivers.find_one({"id": did}, {"_id": 0})
+
+
+class DriverRelieveBody(BaseModel):
+    relieved_on: str
+    reason: str
+    remarks: Optional[str] = None
+
+
+@drivers_api.put("/drivers/{did}/relieve")
+async def relieve_driver(did: str, body: DriverRelieveBody, user: dict = Depends(require_roles("hr", "admin"))):
+    ts = _dnow()
+    by = user.get("name", "")
+    note = f"{body.reason} on {body.relieved_on}" + (f" - {body.remarks}" if body.remarks else "")
+    res = await db.drivers.update_one(
+        {"id": did},
+        {"$set": {"status": "Relieved", "relieved_on": body.relieved_on, "relieve_reason": body.reason,
+                  "relieve_remarks": body.remarks or "", "relieved_by": by, "updated_at": ts},
+         "$push": {"status_history": {"status": "Relieved", "note": note, "at": ts, "by": by}}})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Driver not found")
+    await _dlog(user, "Relieved", await db.drivers.find_one({"id": did}), note)
     return await db.drivers.find_one({"id": did}, {"_id": 0})
 
 
@@ -1807,23 +1853,26 @@ _DSUM = {"_id": 0, "id": 1, "name": 1, "phone": 1, "branch": 1, "status": 1, "cr
 
 @drivers_api.get("/driver-dashboard")
 async def driver_dashboard(user: dict = Depends(get_current_user)):
-    counts = {s: await db.drivers.count_documents({"status": s}) for s in DRIVER_STATUSES}
-    counts["Total"] = await db.drivers.count_documents({})
-    by_branch = {b: 0 for b in DRIVER_BRANCHES}
-    async for r in db.drivers.aggregate([{"$group": {"_id": "$branch", "n": {"$sum": 1}}}]):
-        by_branch[r["_id"] or "Not set"] = r["n"]
     now = _dt.now(_tz.utc)
     today = now.strftime("%Y-%m-%d")
     soon = (now + _td(days=30)).strftime("%Y-%m-%d")
-    return {
-        "counts": counts,
-        "by_branch": by_branch,
-        "this_month": await db.drivers.count_documents({"created_at": {"$regex": "^" + now.strftime("%Y-%m")}}),
-        "licence_expiring": await db.drivers.count_documents({"licence_expiry": {"$gte": today, "$lte": soon}}),
-        "licence_expired": await db.drivers.count_documents({"licence_expiry": {"$gt": "", "$lt": today}}),
-        "recent": await db.drivers.find({}, _DSUM).sort("created_at", -1).to_list(8),
-        "pending": await db.drivers.find({"status": "Documents Submitted"}, _DSUM).sort("updated_at", -1).to_list(8),
-    }
+    async def _grp(field):
+        return {r["_id"]: r["n"] async for r in db.drivers.aggregate([{"$group": {"_id": "$" + field, "n": {"$sum": 1}}}])}
+    sc, bb, this_month, expiring, expired, recent, pending = await asyncio.gather(
+        _grp("status"), _grp("branch"),
+        db.drivers.count_documents({"created_at": {"$regex": "^" + now.strftime("%Y-%m")}}),
+        db.drivers.count_documents({"licence_expiry": {"$gte": today, "$lte": soon}}),
+        db.drivers.count_documents({"licence_expiry": {"$gt": "", "$lt": today}}),
+        db.drivers.find({}, _DSUM).sort("created_at", -1).to_list(8),
+        db.drivers.find({"status": "Documents Submitted"}, _DSUM).sort("updated_at", -1).to_list(8),
+    )
+    counts = {st: sc.get(st, 0) for st in DRIVER_STATUSES}
+    counts["Total"] = sum(sc.values())
+    by_branch = {b: 0 for b in DRIVER_BRANCHES}
+    for k, n in bb.items():
+        by_branch[k or "Not set"] = n
+    return {"counts": counts, "by_branch": by_branch, "this_month": this_month,
+            "licence_expiring": expiring, "licence_expired": expired, "recent": recent, "pending": pending}
 
 
 # ---------- Driver approvals ----------
@@ -1863,18 +1912,19 @@ async def driver_decision(did: str, body: DriverDecisionBody,
 # ---------- Driver HR monitoring ----------
 @drivers_api.get("/driver-monitoring")
 async def driver_monitoring(user: dict = Depends(require_roles("management", "admin"))):
-    out = []
-    async for u in db.users.find({"role": {"$in": ["hr", "admin"]}}, {"_id": 0, "id": 1, "name": 1, "role": 1}):
-        base = {"created_by": u.get("id")}
-        out.append({
-            "id": u.get("id"), "name": u.get("name"), "role": u.get("role"),
-            "added": await db.drivers.count_documents(base),
-            "link_sent": await db.drivers.count_documents({**base, "status_history.status": "Onboarding Sent"}),
-            "submitted": await db.drivers.count_documents({**base, "status_history.status": "Documents Submitted"}),
-            "verified": await db.drivers.count_documents({**base, "status_history.status": "Verified"}),
-            "active": await db.drivers.count_documents({**base, "status": "Active"}),
-            "rejected": await db.drivers.count_documents({**base, "status": "Rejected"}),
-        })
+    users = await db.users.find({"role": {"$in": ["hr", "admin"]}}, {"_id": 0, "id": 1, "name": 1, "role": 1}).to_list(500)
+    hist = lambda v: {"$sum": {"$cond": [{"$in": [v, {"$ifNull": ["$status_history.status", []]}]}, 1, 0]}}
+    cur = lambda v: {"$sum": {"$cond": [{"$eq": ["$status", v]}, 1, 0]}}
+    stats = {}
+    async for r in db.drivers.aggregate([
+        {"$match": {"created_by": {"$in": [u.get("id") for u in users]}}},
+        {"$group": {"_id": "$created_by", "added": {"$sum": 1},
+                    "link_sent": hist("Onboarding Sent"), "submitted": hist("Documents Submitted"),
+                    "verified": hist("Verified"), "active": cur("Active"), "rejected": cur("Rejected")}},
+    ]):
+        stats[r["_id"]] = r
+    keys = ["added", "link_sent", "submitted", "verified", "active", "rejected"]
+    out = [{"id": u.get("id"), "name": u.get("name"), "role": u.get("role"), **{k: stats.get(u.get("id"), {}).get(k, 0) for k in keys}} for u in users]
     out.sort(key=lambda r: r["added"], reverse=True)
     return out
 

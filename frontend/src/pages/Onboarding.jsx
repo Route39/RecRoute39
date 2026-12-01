@@ -200,7 +200,7 @@ export default function OnboardingPage() {
         )}
       </div>
       <Dialog open={!!sel} onOpenChange={(v) => !v && setSel(null)}>
-        <DialogContent className="bg-white max-w-4xl max-h-[90vh] overflow-y-auto">
+        <DialogContent aria-describedby={undefined} className="bg-white max-w-4xl max-h-[90vh] overflow-y-auto">
           <DialogHeader><DialogTitle className="font-display">{sel?.candidate_name}</DialogTitle></DialogHeader>
           {sel && <><OnboardingView ob={sel} canUpload onChanged={refresh} />{sel.candidate_id ? <Link to={`/candidates/${sel.candidate_id}`} className="text-sm text-blue-600 underline">Open candidate profile →</Link> : <span className="text-xs text-slate-400">Not matched to a candidate profile (phone number not found).</span>}</>}
         </DialogContent>

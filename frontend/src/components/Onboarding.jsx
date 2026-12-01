@@ -95,7 +95,7 @@ function DocCard({ fid, label, fileName }) {
         </Button>
       </div>
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="bg-white max-w-5xl max-h-[95vh] overflow-y-auto">
+        <DialogContent aria-describedby={undefined} className="bg-white max-w-5xl max-h-[95vh] overflow-y-auto">
           <DialogHeader><DialogTitle>{label}</DialogTitle></DialogHeader>
           {url && isImg && <img src={url} alt={label} className="w-full max-h-[75vh] object-contain rounded-lg bg-slate-50" />}
           {url && isPdf && <iframe src={url} title={label} className="w-full h-[75vh] rounded-lg border" />}
