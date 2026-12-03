@@ -47,9 +47,6 @@ COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "true").lower() == "true"
 COOKIE_SAMESITE = os.environ.get("COOKIE_SAMESITE", "none")
 ALLOWED_ORIGINS = [FRONTEND_URL, "http://localhost:3000"] + [o.strip() for o in os.environ.get("CORS_ORIGINS", "").split(",") if o.strip()]
 
-STORAGE_BASE = (os.environ.get("INTEGRATION_PROXY_URL") or "").strip() or "https://integrations.emergentagent.com"
-STORAGE_URL = STORAGE_BASE.rstrip("/") + "/objstore/api/v1/storage"
-EMERGENT_KEY = os.environ.get("EMERGENT_LLM_KEY")
 APP_NAME = "recroute39"
 
 STATUSES = ["New", "Contacted", "Interview", "Shortlisted", "Approval Pending", "Selected", "Rejected", "Joined"]
@@ -63,38 +60,6 @@ MIME_TYPES = {
 
 app = FastAPI()
 api = APIRouter(prefix="/api")
-
-# ---------------------------------------------------------------------------
-# Object storage
-# ---------------------------------------------------------------------------
-storage_key = None
-
-def init_storage(force: bool = False):
-    global storage_key
-    if storage_key and not force:
-        return storage_key
-    resp = requests.post(f"{STORAGE_URL}/init", json={"emergent_key": EMERGENT_KEY}, timeout=30)
-    resp.raise_for_status()
-    storage_key = resp.json()["storage_key"]
-    return storage_key
-
-def put_object(path: str, data: bytes, content_type: str) -> dict:
-    key = init_storage()
-    resp = requests.put(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key, "Content-Type": content_type}, data=data, timeout=120)
-    if resp.status_code == 404:
-        key = init_storage(force=True)
-        resp = requests.put(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key, "Content-Type": content_type}, data=data, timeout=120)
-    resp.raise_for_status()
-    return resp.json()
-
-def get_object(path: str):
-    key = init_storage()
-    resp = requests.get(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=60)
-    if resp.status_code == 404:
-        key = init_storage(force=True)
-        resp = requests.get(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=60)
-    resp.raise_for_status()
-    return resp.content, resp.headers.get("Content-Type", "application/octet-stream")
 
 # ---------------------------------------------------------------------------
 # Auth helpers
@@ -731,11 +696,8 @@ async def download_resume(request: Request, cid: str, authorization: str = Heade
         except Exception:
             raise HTTPException(status_code=404, detail="Resume file not found")
         ctype = resume.get("content_type") or "application/octet-stream"
-    else:  # old resume still in external storage (copied into MongoDB at startup)
-        try:
-            data, ctype = await run_in_threadpool(get_object, resume["storage_path"])
-        except Exception:
-            raise HTTPException(status_code=502, detail="Resume storage unavailable")
+    else:
+        raise HTTPException(status_code=404, detail="Resume file not found")
     return StarletteResponse(content=data, media_type=resume.get("content_type") or ctype,
                              headers={"Content-Disposition": f'{"attachment" if download else "inline"}; filename="{fname}"', "X-Content-Type-Options": "nosniff"})
 
@@ -1453,34 +1415,10 @@ async def seed():
                                   "salary_min": smin, "salary_max": smax, "experience": exp, "assigned_hr_id": hr["id"],
                                   "assigned_hr_name": hr["name"], "status": "Active", "created_by": admin["id"], "created_at": now_iso()})
 
-async def migrate_resumes():
-    """One-time: copy resumes still in external object storage into MongoDB (GridFS)."""
-    done = failed = 0
-    q = {"resume.storage_path": {"$exists": True}, "resume.file_id": {"$exists": False}}
-    async for c in db.candidates.find(q, {"id": 1, "resume": 1}):
-        r = c["resume"]
-        try:
-            data, _ = await run_in_threadpool(get_object, r["storage_path"])
-            fid = await resume_fs.upload_from_stream(r.get("original_filename") or "resume", data,
-                metadata={"candidate_id": c["id"], "content_type": r.get("content_type"), "migrated": True})
-            await db.candidates.update_one({"id": c["id"], "resume.storage_path": r["storage_path"]},
-                {"$set": {"resume.storage": "gridfs", "resume.file_id": str(fid), "resume.size": len(data)}})
-            done += 1
-        except Exception as e:
-            failed += 1
-            logger.error(f"Resume migration failed for {c.get('id')}: {e}")
-    logger.info(f"Resume migration: {done} moved to MongoDB, {failed} failed")
-
 @app.on_event("startup")
 async def startup():
-    try:
-        init_storage()
-        logger.info("Storage initialized")
-    except Exception as e:
-        logger.error(f"Storage init failed: {e}")
     await seed()
     logger.info("Seed complete")
-    app.state.resume_migration = asyncio.create_task(migrate_resumes())
 
 @app.on_event("shutdown")
 async def shutdown():
