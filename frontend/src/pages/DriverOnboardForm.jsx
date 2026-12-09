@@ -15,10 +15,10 @@ const STEPS = [
     fields: [["licence_no", "Licence Number *", "text"], ["licence_expiry", "Licence Expiry Date *", "date"], ["badge_no", "Badge Number (if any)", "text"]],
     docs: ["licence_front", "licence_back", "badge"] },
   { title: "ID Proofs", required: ["aadhaar_no"],
-    fields: [["aadhaar_no", "Aadhaar Number *", "tel"], ["pan_no", "PAN Number", "text"]],
+    fields: [["aadhaar_no", "Aadhaar / Passport / National ID *", "text"], ["pan_no", "PAN / Tax ID", "text"]],
     docs: ["aadhaar_front", "aadhaar_back", "pan"] },
   { title: "Bank Details", required: ["bank_account", "ifsc"],
-    fields: [["bank_name", "Bank Name", "text"], ["bank_account", "Account Number *", "tel"], ["ifsc", "IFSC Code *", "text"]],
+    fields: [["bank_name", "Bank Name", "text"], ["bank_account", "Account Number *", "text"], ["ifsc", "IFSC / SWIFT / IBAN *", "text"]],
     docs: ["passbook"] },
   { title: "Emergency Contact & Experience", required: ["emergency_name", "emergency_phone", "experience"],
     fields: [["emergency_name", "Emergency Contact Name *", "text"], ["emergency_relation", "Relation", "text"],
@@ -36,10 +36,10 @@ export default function DriverOnboardForm() {
   const [saving, setSaving] = useState(false);
   const [done, setDone] = useState(false);
 
-  const load = () => api.get(`/driver-onboard/${token}`)
-    .then((r) => { setData(r.data); setForm((prev) => prev || r.data); if (r.data.submitted) setDone(true); })
+  const load = (first = false) => api.get(`/driver-onboard/${token}`)
+    .then((r) => { setData(r.data); setForm((prev) => prev || r.data); if (first && r.data.submitted) setDone(true); })
     .catch((e) => setErr(errMsg(e)));
-  useEffect(() => { load(); }, [token]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { load(true); }, [token]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (err) return <Shell><div className="text-center text-red-600 py-10">{err}</div></Shell>;
   if (!data || !form) return <Shell><div className="flex justify-center py-10"><Loader2 className="w-8 h-8 animate-spin text-blue-600" /></div></Shell>;
@@ -49,8 +49,7 @@ export default function DriverOnboardForm() {
       <div className="text-center py-10 space-y-3">
         <CheckCircle2 className="w-14 h-14 text-emerald-600 mx-auto" />
         <h2 className="text-xl font-semibold">Thank you, {data.name}!</h2>
-        <p className="text-slate-600 text-sm">Your details are submitted. Our team will verify and contact you.</p>
-        <Button variant="outline" onClick={() => { setDone(false); setStep(0); }}>Edit my details</Button>
+        <p className="text-slate-600 text-sm">Your details are submitted. Our team will verify and contact you. For any changes, please contact Route39 HR.</p>
       </div>
     </Shell>
   );
@@ -64,6 +63,7 @@ export default function DriverOnboardForm() {
     for (const t of S.docs) if (data.required_docs.includes(t) && !data.documents[t] && !data.doc_reasons[t])
       return toast.error(`Upload ${DOC_LABELS[t]} or give a reason`);
     { const le = lengthError(form, S.fields.map(([k]) => k)); if (le) return toast.error(le); }
+    if (isLast && !window.confirm("Submit your application now? Please check all your details before submitting.")) return;
     setSaving(true);
     try {
       const body = Object.fromEntries(S.fields.map(([k]) => [k, form[k] ? String(form[k]).trim() : null]));
@@ -84,6 +84,12 @@ export default function DriverOnboardForm() {
         <div className="h-1.5 bg-slate-100 rounded-full mt-2"><div className="h-1.5 bg-blue-600 rounded-full transition-all" style={{ width: `${((step + 1) / STEPS.length) * 100}%` }} /></div>
       </div>
 
+      {data.send_back_note && (
+        <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          <div className="font-semibold">Your application was sent back. Please correct and resubmit:</div>
+          <div className="mt-1 whitespace-pre-wrap">{data.send_back_note}</div>
+        </div>
+      )}
       <div className="space-y-3">
         {S.fields.map(([k, label, type]) => (
           <Field key={k} label={label}>
@@ -98,7 +104,7 @@ export default function DriverOnboardForm() {
         ))}
         {S.docs.map((t) => (
           <DocUpload key={t} token={token} type={t} doc={data.documents[t]} reason={data.doc_reasons[t]}
-            required={data.required_docs.includes(t)} onChange={load} />
+            required={data.required_docs.includes(t)} onChange={() => load(false)} />
         ))}
       </div>
 
@@ -130,6 +136,12 @@ function DocUpload({ token, type, doc, reason, required, onChange }) {
   const [busy, setBusy] = useState(false);
   const [na, setNa] = useState(!!reason && !doc);
   const [txt, setTxt] = useState(reason || "");
+  useEffect(() => { setNa(!!reason && !doc); setTxt(reason || ""); }, [reason, doc]);
+  const remove = async () => {
+    setBusy(true);
+    try { await api.delete(`/driver-onboard/${token}/doc/${type}`); toast.success("Removed"); onChange(); }
+    catch (e) { toast.error(errMsg(e)); } finally { setBusy(false); }
+  };
 
   const post = async (fd, msg) => {
     setBusy(true);
@@ -138,6 +150,8 @@ function DocUpload({ token, type, doc, reason, required, onChange }) {
   };
   const upload = (file) => {
     if (!file) return;
+    if (file.size === 0) return toast.error("The file is empty, please choose another");
+    if (file.size > 10 * 1024 * 1024) return toast.error("File must be under 10 MB");
     const fd = new FormData(); fd.append("doc_type", type); fd.append("file", file);
     setNa(false); setTxt(""); post(fd, "Uploaded");
   };
@@ -154,7 +168,12 @@ function DocUpload({ token, type, doc, reason, required, onChange }) {
         {doc && <span className="text-xs text-emerald-700 inline-flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" />Uploaded</span>}
         {!doc && reason && <span className="text-xs text-amber-700">Not available</span>}
       </div>
-      {doc && <div className="text-xs text-slate-500 truncate">{doc.filename}</div>}
+      {(doc || reason) && (
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-xs text-slate-500 truncate">{doc ? doc.filename : `Reason: ${reason}`}</div>
+          <button type="button" disabled={busy} onClick={remove} className="text-xs font-medium text-red-600 hover:text-red-700 shrink-0">Remove</button>
+        </div>
+      )}
       {!na && (
         <div className="flex gap-2 items-center">
           <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => gal.current.click()}><ImageIcon className="w-4 h-4 mr-1" />Gallery</Button>

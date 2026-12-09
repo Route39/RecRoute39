@@ -142,7 +142,7 @@ async def log_activity(user: dict, action: str, candidate_id: Optional[str] = No
 def now_iso():
     return datetime.now(timezone.utc).isoformat()
 
-IST = timezone(timedelta(hours=5, minutes=30))
+IST = timezone(timedelta(minutes=int(os.environ.get("APP_TZ_OFFSET_MIN", "330"))))
 
 def ist_date_range_to_utc(date_from, date_to):
     """Convert 'YYYY-MM-DD' (interpreted as IST calendar day) to a UTC $gte/$lte range."""
@@ -245,11 +245,12 @@ async def login(body: LoginBody, request: Request, response: Response):
     ip = request.client.host if request.client else "unknown"
     await check_lockout(ip, email)
     _d = re.sub(r"\D", "", email)[-10:]
-    _ph = [email] + ([_d, "+91" + _d, "91" + _d, "+91 " + _d] if len(_d) == 10 else [])
+    _all = re.sub(r"\D", "", email)
+    _ph = [email] + ([_d, "+91" + _d, "91" + _d, "+91 " + _d] if len(_d) == 10 else []) + ([_all, "+" + _all] if len(_all) > 10 else [])
     user = await db.users.find_one({"$or": [{"email": email}, {"phone": {"$in": _ph}}]})
     if not user or not verify_password(body.password, user["password_hash"]):
         await db.login_attempts.insert_one({"identifier": f"{ip}:{email}", "email": email, "at": now_iso()})
-        raise HTTPException(status_code=401, detail="Invalid mobile number or password")
+        raise HTTPException(status_code=401, detail="Invalid mobile number/email or password")
     await db.login_attempts.delete_many({"identifier": f"{ip}:{email}"})
     ver = user.get("token_version", 0)
     set_auth_cookies(response, create_access_token(user["id"], email, ver), create_refresh_token(user["id"], ver))
@@ -670,7 +671,7 @@ async def upload_resume(cid: str, file: UploadFile = File(...), user: dict = Dep
     return resume
 
 @api.get("/candidates/{cid}/resume")
-async def download_resume(request: Request, cid: str, authorization: str = Header(None), auth: str = Query(None)):
+async def download_resume(request: Request, cid: str, authorization: str = Header(None), auth: str = Query(None), download: int = Query(0)):
     token = None
     if authorization and authorization.startswith("Bearer "):
         token = authorization[7:]
@@ -1070,6 +1071,18 @@ class OnboardingSubmit(BaseModel):
     proofs: dict = {}
 
 def _check_onboarding(body):
+    import re as _re
+    if not (body.name or "").strip():
+        raise HTTPException(status_code=400, detail="Full name is required")
+    for label, val in (("Contact number", body.contact), ("WhatsApp number", body.whatsapp)):
+        d = "".join(ch for ch in (val or "") if ch.isdigit())
+        if not (10 <= len(d) <= 15):
+            raise HTTPException(status_code=400, detail=f"{label}: enter a valid phone number")
+    if (body.email or "").strip() and not _re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", body.email.strip()):
+        raise HTTPException(status_code=400, detail="Enter a valid email")
+    for label, val in (("Emergency contact", body.emergency_contact), ("Emergency relationship", body.emergency_relationship), ("Location", body.location)):
+        if not (val or "").strip():
+            raise HTTPException(status_code=400, detail=f"{label} is required")
     exp = (body.experience or "").strip()
     if exp not in ("Fresher", "Experienced"):
         raise HTTPException(status_code=400, detail="Please select your experience (Fresher / Experienced)")
@@ -1083,19 +1096,36 @@ def _check_onboarding(body):
             yrs = float(body.experience_years or 0)
         except ValueError:
             yrs = 0
-        months = int(body.experience_months or 0)
+        try:
+            months = int(body.experience_months or 0)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=400, detail="Enter valid months of experience")
         if months < 0 or months > 11:
             raise HTTPException(status_code=400, detail="Enter valid months of experience")
-
-        if yrs <= 0 or yrs > 60:
-            raise HTTPException(status_code=400, detail="Enter your years of experience")
+        if yrs < 0 or yrs > 60 or (yrs == 0 and months == 0):
+            raise HTTPException(status_code=400, detail="Enter your years/months of experience")
+        bs = proofs.get("bank_statement") or {}
+        if not bs.get("file_id") and not (bs.get("reason") or "").strip():
+            raise HTTPException(status_code=400, detail="Bank statement: upload a photo or give a reason")
         for i, p in enumerate(PAYSLIP_TYPES, 1):
             if not (proofs.get(p) or {}).get("file_id"):
                 raise HTTPException(status_code=400, detail=f"Upload your last 3 months payslips (payslip {i} of 3 is missing)")
     else:
         body.experience_years = ""
         body.experience_months = "0"
-        body.proofs = {k: v for k, v in proofs.items() if k not in PAYSLIP_TYPES}
+        body.proofs = {k: v for k, v in proofs.items() if k not in PAYSLIP_TYPES and k != "bank_statement"}
+
+async def _verify_proof_files(body):
+    for k, v in (body.proofs or {}).items():
+        fid = (v or {}).get("file_id")
+        if not fid:
+            continue
+        try:
+            oid = ObjectId(fid)
+        except Exception:
+            raise HTTPException(status_code=400, detail=f"{k}: invalid file, please upload again")
+        if not await db["onboarding_files.files"].find_one({"_id": oid}, {"_id": 1}):
+            raise HTTPException(status_code=400, detail=f"{k}: file not found, please upload again")
 
 def _wa_number(phone):
     d = "".join(ch for ch in (phone or "") if ch.isdigit())
@@ -1135,13 +1165,16 @@ async def public_onboarding(token: str):
     return {"name": c.get("name", ""), "contact": c.get("phone", ""), "email": c.get("email", "")}
 
 @api.post("/public/onboarding/{token}/upload")
-async def public_onboarding_upload(token: str, proof: str, file: UploadFile = File(...)):
+async def public_onboarding_upload(request: Request, token: str, proof: str, file: UploadFile = File(...)):
+    _rate_limit(request, "tok-upload", 120)
     ob = await _open_onboarding(token)
     if proof not in PROOF_TYPES:
         raise HTTPException(status_code=400, detail="Invalid proof type")
     if not _ok_upload(file):
         raise HTTPException(status_code=400, detail="Only images, PDF or ZIP files are allowed")
     data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="The file is empty, please choose another")
     if len(data) > MAX_UPLOAD:
         raise HTTPException(status_code=400, detail="File must be under 10 MB")
     fid = await onboard_fs.upload_from_stream(file.filename or f"{proof}.jpg", data,
@@ -1149,10 +1182,15 @@ async def public_onboarding_upload(token: str, proof: str, file: UploadFile = Fi
     return {"file_id": str(fid)}
 
 @api.post("/public/onboarding/{token}/submit")
-async def public_onboarding_submit(token: str, body: OnboardingSubmit):
+async def public_onboarding_submit(request: Request, token: str, body: OnboardingSubmit):
+    _rate_limit(request, "tok-submit", 30)
     ob = await _open_onboarding(token)
     _check_onboarding(body)
-    await db.onboarding.update_one({"id": ob["id"]}, {"$set": {"answers": body.model_dump(), "status": "submitted", "submitted_at": now_iso()}})
+    await _verify_proof_files(body)
+    now = now_iso()
+    await db.onboarding.update_one({"id": ob["id"]}, {"$set": {"answers": body.model_dump(), "status": "submitted", "submitted_at": now}})
+    await db.candidates.update_one({"id": ob["candidate_id"]}, {"$set": {"updated_at": now}})
+    await log_activity({"name": "Candidate (onboarding link)", "role": "candidate"}, "Onboarding form submitted", ob["candidate_id"], ob.get("candidate_name") or body.name, "")
     return {"ok": True}
 
 # ---- Common (token-less) onboarding link: one link for every candidate ----
@@ -1186,6 +1224,8 @@ async def public_onboarding_open_upload(request: Request, proof: str, file: Uplo
     if not _ok_upload(file):
         raise HTTPException(status_code=400, detail="Only images, PDF or ZIP files are allowed")
     data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="The file is empty, please choose another")
     if len(data) > MAX_UPLOAD:
         raise HTTPException(status_code=400, detail="File must be under 10 MB")
     fid = await onboard_fs.upload_from_stream(file.filename or f"{proof}.jpg", data,
@@ -1196,10 +1236,18 @@ async def public_onboarding_open_upload(request: Request, proof: str, file: Uplo
 async def public_onboarding_open_submit(request: Request, body: OnboardingSubmit):
     _rate_limit(request, "open-submit", 30)
     _check_onboarding(body)
+    await _verify_proof_files(body)
     nums = {_last10(body.contact), _last10(body.whatsapp)} - {""}
-    cands = await db.candidates.find({}, {"_id": 0, "id": 1, "name": 1, "phone": 1}).to_list(10000)
-    match = next((c for c in cands if _last10(c.get("phone")) in nums), None)
+    pats = [r"\D*".join(n) + r"\D*$" for n in nums]
+    match = None
+    for pat in pats:
+        match = await db.candidates.find_one({"phone": {"$regex": pat}}, {"_id": 0, "id": 1, "name": 1, "phone": 1})
+        if match:
+            break
     cid = match["id"] if match else None
+    if not cid and pats:
+        if await db.onboarding.find_one({"candidate_id": None, "status": "submitted", "answers.contact": {"$regex": pats[0] if len(pats) == 1 else "(" + ")|(".join(pats) + ")"}}):
+            raise HTTPException(status_code=409, detail="Your details are already submitted. Please contact Route39 HR to make changes.")
     now = now_iso()
     if cid:
         if await db.onboarding.find_one({"candidate_id": cid, "status": "submitted"}):
@@ -1218,8 +1266,9 @@ async def public_onboarding_open_submit(request: Request, body: OnboardingSubmit
     return {"ok": True}
 
 @api.get("/onboarding")
-async def list_onboarding(user: dict = Depends(require_roles("hr", "admin", "management"))):
-    return await db.onboarding.find({}, {"_id": 0, "token": 0}).sort("created_at", -1).to_list(500)
+async def list_onboarding(candidate_id: Optional[str] = None, user: dict = Depends(require_roles("hr", "admin", "management"))):
+    q = {"candidate_id": candidate_id} if candidate_id else {}
+    return await db.onboarding.find(q, {"_id": 0, "token": 0}).sort("created_at", -1).to_list(1 if candidate_id else 500)
 
 @api.post("/onboarding/{oid}/upload")
 async def hr_onboarding_upload(oid: str, proof: str, file: UploadFile = File(...), user: dict = Depends(require_roles("hr", "admin"))):
@@ -1236,11 +1285,19 @@ async def hr_onboarding_upload(oid: str, proof: str, file: UploadFile = File(...
     if not _ok_upload(file):
         raise HTTPException(status_code=400, detail="Only images, PDF or ZIP files are allowed")
     data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="The file is empty, please choose another")
     if len(data) > MAX_UPLOAD:
         raise HTTPException(status_code=400, detail="File must be under 10 MB")
     fid = await onboard_fs.upload_from_stream(file.filename or f"{proof}.jpg", data,
         metadata={"candidate_id": ob["candidate_id"], "proof": proof, "content_type": _upload_ct(file), "uploaded_by": user["id"]})
+    old_fid = (((ob.get("answers") or {}).get("proofs") or {}).get(proof) or {}).get("file_id")
     await db.onboarding.update_one({"id": oid}, {"$set": {f"answers.proofs.{proof}": {"file_id": str(fid)}}})
+    if old_fid:
+        try:
+            await onboard_fs.delete(ObjectId(old_fid))
+        except Exception:
+            pass
     await log_activity(user, "Onboarding proof uploaded", ob["candidate_id"], ob.get("candidate_name"), proof.title())
     return {"file_id": str(fid)}
 
@@ -1439,7 +1496,7 @@ from bson import ObjectId
 drivers_api = APIRouter(prefix="/api")
 driver_fs = AsyncIOMotorGridFSBucket(db, bucket_name="driver_docs")
 
-DRIVER_BRANCHES = ["Tirupur", "Bangalore", "Coimbatore", "Chennai"]
+DRIVER_BRANCHES = [b.strip() for b in os.environ.get("DRIVER_BRANCHES", "Tirupur,Bangalore,Coimbatore,Chennai").split(",")] + ["Other"]
 DRIVER_STATUSES = ["New", "Onboarding Sent", "Documents Submitted", "Verified", "Active", "Rejected", "Relieved"]
 DRIVER_DOC_TYPES = ["photo", "licence_front", "licence_back", "badge", "aadhaar_front",
                     "aadhaar_back", "pan", "passbook", "police_verification"]
@@ -1458,6 +1515,14 @@ def _dphone(p):
     digits = _re.sub(r"\D", "", p or "")
     return digits[-10:] if len(digits) >= 10 else digits
 
+
+
+_dphone_old = _dphone
+def _dphone(p, *a, **k):
+    d = re.sub(r"\D", "", str(p or ""))
+    if len(d) == 12 and d.startswith("91"): return d[-10:]
+    if len(d) > 10: return "+" + d
+    return _dphone_old(p, *a, **k)
 
 def _dclean(d):
     if d:
@@ -1544,7 +1609,7 @@ async def drivers_meta(user: dict = Depends(get_current_user)):
 async def create_driver(body: DriverBody, user: dict = Depends(require_roles("hr", "admin"))):
     data = _body_dict(body)
     data["phone"] = _dphone(data["phone"])
-    if len(data["phone"]) != 10:
+    if not (10 <= len(re.sub(r"\D", "", data["phone"])) <= 15):
         raise HTTPException(status_code=400, detail="Enter a valid 10-digit mobile number")
     existing = await db.drivers.find_one({"phone": data["phone"]}, {"_id": 0})
     if existing:
@@ -1574,6 +1639,8 @@ async def update_driver(did: str, body: DriverBody, user: dict = Depends(require
         raise HTTPException(status_code=404, detail="Driver not found")
     data = _body_dict(body)
     data["phone"] = _dphone(data["phone"])
+    if not (10 <= len(re.sub(r"\D", "", data["phone"])) <= 15):
+        raise HTTPException(status_code=400, detail="Enter a valid 10-digit mobile number")
     dup = await db.drivers.find_one({"phone": data["phone"], "id": {"$ne": did}})
     if dup:
         raise HTTPException(status_code=409, detail="Another driver has this mobile number")
@@ -1641,7 +1708,9 @@ async def driver_onboard_link(did: str, user: dict = Depends(require_roles("hr",
     d = await db.drivers.find_one({"id": did})
     if not d:
         raise HTTPException(status_code=404, detail="Driver not found")
-    token = d.get("onboard_token") or _secrets.token_urlsafe(16)
+    if d.get("status") in ("Verified", "Active", "Rejected", "Relieved"):
+        raise HTTPException(status_code=400, detail=f"Driver is {d.get('status')} - onboarding link cannot be sent")
+    token = d.get("onboard_token") or _secrets.token_urlsafe(32)
     updates = {"onboard_token": token, "updated_at": _dnow()}
     push = {}
     if d.get("status") == "New":
@@ -1661,10 +1730,15 @@ async def get_driver_doc(did: str, doc_type: str, download: int = 0, user: dict 
     info = ((d or {}).get("documents") or {}).get(doc_type)
     if not info:
         raise HTTPException(status_code=404, detail="Document not found")
-    stream = await driver_fs.open_download_stream(ObjectId(info["file_id"]))
-    data = await stream.read()
+    try:
+        stream = await driver_fs.open_download_stream(ObjectId(info["file_id"]))
+        data = await stream.read()
+    except Exception:
+        raise HTTPException(status_code=404, detail="Document file not found")
+    fname = _re.sub(r'[^A-Za-z0-9._ -]', "_", str(info.get("filename") or doc_type))[:120] or doc_type
     return Response(content=data, media_type=info.get("content_type") or "application/octet-stream",
-                    headers={"Content-Disposition": f'inline; filename="{info.get("filename", doc_type)}"'})
+                    headers={"Content-Disposition": f'{"attachment" if download else "inline"}; filename="{fname}"',
+                             "X-Content-Type-Options": "nosniff"})
 
 
 # ---------- Public onboarding routes (driver opens WhatsApp link) ----------
@@ -1675,13 +1749,58 @@ async def _driver_by_token(token: str):
     return d
 
 
+DRIVER_LOCKED_STATUSES = ("Documents Submitted", "Verified", "Active", "Rejected", "Relieved")
+
+
+async def _driver_open_by_token(token: str):
+    d = await _driver_by_token(token)
+    if d.get("status") in DRIVER_LOCKED_STATUSES:
+        raise HTTPException(status_code=410, detail=("Your details are submitted. Our team will verify and contact you. For any changes, please contact Route39 HR." if d.get("status") == "Documents Submitted" else f"Your application is already {d.get('status')}. Please contact Route39 HR for any changes."))
+    return d
+
+
+class DriverRegisterBody(BaseModel):
+    name: str
+    phone: str
+    branch: str
+
+
+@drivers_api.post("/driver-register")
+async def driver_self_register(request: Request, body: DriverRegisterBody):
+    _rate_limit(request, "drv-register", 10)
+    name = (body.name or "").strip()
+    phone = _dphone(body.phone)
+    if not name or len(name) > 100:
+        raise HTTPException(status_code=400, detail="Enter your name")
+    if not (10 <= len(re.sub(r"\D", "", phone or "")) <= 15):
+        raise HTTPException(status_code=400, detail="Enter a valid mobile number")
+    if body.branch not in DRIVER_BRANCHES:
+        raise HTTPException(status_code=400, detail="Select a valid branch")
+    if await db.drivers.find_one({"phone": phone}, {"_id": 1}):
+        raise HTTPException(status_code=409, detail="This mobile number is already registered. Please contact Route39 HR.")
+    ts = _dnow(); token = _secrets.token_urlsafe(32)
+    doc = {"id": str(_uuid.uuid4()), "name": name, "phone": phone, "branch": body.branch,
+           "status": "Onboarding Sent", "onboard_token": token, "documents": {}, "doc_reasons": {},
+           "source": "self_register",
+           "status_history": [{"status": "Onboarding Sent", "at": ts, "by": "Self-registration"}],
+           "created_by": None, "created_by_name": "Self-registration", "created_at": ts, "updated_at": ts}
+    await db.drivers.insert_one(dict(doc))
+    try:
+        await _dlog({"name": "Driver (self-registration)", "role": "driver"}, "Driver Self-Registered", doc, "Mobile " + phone + ", " + body.branch)
+    except Exception:
+        pass
+    return {"token": token, "path": f"/driver-onboard/{token}"}
+
+
 @drivers_api.get("/driver-onboard/{token}")
 async def driver_onboard_get(token: str):
-    d = await _driver_by_token(token)
-    out = {k: d.get(k) for k in DRIVER_FIELDS}
+    d = await _driver_open_by_token(token)
+    out = {k: d.get(k) for k in DRIVER_FIELDS if k != "notes"}
     out["documents"] = {k: {"filename": v.get("filename")} for k, v in (d.get("documents") or {}).items()}
     out["doc_reasons"] = d.get("doc_reasons") or {}
     out["submitted"] = bool(d.get("onboard_submitted_at"))
+    appr = d.get("approval") or {}
+    out["send_back_note"] = (appr.get("note") or "") if appr.get("decision") == "Send Back" and d.get("status") == "Onboarding Sent" else ""
     out["branches"] = DRIVER_BRANCHES
     out["doc_types"] = DRIVER_DOC_TYPES
     out["required_docs"] = DRIVER_REQUIRED_DOCS
@@ -1690,10 +1809,8 @@ async def driver_onboard_get(token: str):
 
 @drivers_api.post("/driver-onboard/{token}")
 async def driver_onboard_save(token: str, body: DriverOnboardBody):
-    d = await _driver_by_token(token)
-    if d.get("status") in ("Verified", "Active"):
-        raise HTTPException(status_code=400, detail="Your details are already verified")
-    data = {k: v for k, v in _body_dict(body).items() if v is not None}
+    d = await _driver_open_by_token(token)
+    data = {k: v for k, v in _body_dict(body).items() if v is not None and k != "notes"}
     data["updated_at"] = _dnow()
     await db.drivers.update_one({"id": d["id"]}, {"$set": data})
     return {"ok": True}
@@ -1703,15 +1820,17 @@ async def driver_onboard_save(token: str, body: DriverOnboardBody):
 async def driver_onboard_doc(token: str, doc_type: str = Form(...),
                              reason: Optional[str] = Form(None),
                              file: Optional[UploadFile] = File(None)):
-    d = await _driver_by_token(token)
+    d = await _driver_open_by_token(token)
     if doc_type not in DRIVER_DOC_TYPES:
         raise HTTPException(status_code=400, detail="Invalid document type")
     old = (d.get("documents") or {}).get(doc_type)
     if file is not None and file.filename:
-        ctype = file.content_type or ""
+        ctype = _upload_ct(file)
         if not (ctype.startswith("image/") or ctype == "application/pdf"):
             raise HTTPException(status_code=400, detail="Only images or PDF allowed")
         data = await file.read()
+        if not data:
+            raise HTTPException(status_code=400, detail="The file is empty, please choose another")
         if len(data) > 10 * 1024 * 1024:
             raise HTTPException(status_code=400, detail="File too large (max 10 MB)")
         if old:
@@ -1740,14 +1859,52 @@ async def driver_onboard_doc(token: str, doc_type: str = Form(...),
     raise HTTPException(status_code=400, detail="Upload a file or give a reason")
 
 
+@drivers_api.delete("/driver-onboard/{token}/doc/{doc_type}")
+async def driver_onboard_doc_delete(token: str, doc_type: str):
+    d = await _driver_open_by_token(token)
+    if doc_type not in DRIVER_DOC_TYPES:
+        raise HTTPException(status_code=400, detail="Invalid document type")
+    old = (d.get("documents") or {}).get(doc_type)
+    if old:
+        try:
+            await driver_fs.delete(ObjectId(old["file_id"]))
+        except Exception:
+            pass
+    await db.drivers.update_one({"id": d["id"]}, {
+        "$unset": {f"documents.{doc_type}": "", f"doc_reasons.{doc_type}": ""},
+        "$set": {"updated_at": _dnow()}})
+    return {"ok": True}
+
+
 @drivers_api.post("/driver-onboard/{token}/submit")
 async def driver_onboard_submit(token: str):
-    d = await _driver_by_token(token)
+    d = await _driver_open_by_token(token)
     docs = d.get("documents") or {}
     reasons = d.get("doc_reasons") or {}
     missing = [t for t in DRIVER_REQUIRED_DOCS if t not in docs and t not in reasons]
     if missing:
         raise HTTPException(status_code=400, detail={"message": "Missing documents", "missing": missing})
+    req = {"address": "Address", "branch": "Branch", "licence_no": "Licence number", "licence_expiry": "Licence expiry",
+           "aadhaar_no": "ID number (Aadhaar / Passport)", "bank_account": "Account number", "ifsc": "IFSC / SWIFT / IBAN",
+           "emergency_name": "Emergency contact name", "emergency_phone": "Emergency contact mobile", "experience": "Experience"}
+    empty = [lbl for k, lbl in req.items() if not str(d.get(k) or "").strip()]
+    if empty:
+        raise HTTPException(status_code=400, detail="Please fill: " + ", ".join(empty))
+    today = _dt.now(_tz.utc).date()
+    try:
+        exp = _dt.fromisoformat(str(d.get("licence_expiry"))[:10]).date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Enter a valid licence expiry date")
+    if exp < today:
+        raise HTTPException(status_code=400, detail="Your driving licence has expired. Please renew it before applying.")
+    if str(d.get("dob") or "").strip():
+        try:
+            dob = _dt.fromisoformat(str(d.get("dob"))[:10]).date()
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Enter a valid date of birth")
+        age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+        if age < 18 or age > 80:
+            raise HTTPException(status_code=400, detail="Driver must be at least 18 years old")
     ts = _dnow()
     op = {"$set": {"status": "Documents Submitted", "onboard_submitted_at": ts, "updated_at": ts}}
     if d.get("status") != "Documents Submitted":
@@ -1799,8 +1956,8 @@ async def driver_dashboard(user: dict = Depends(get_current_user)):
     sc, bb, this_month, expiring, expired, recent, pending = await asyncio.gather(
         _grp("status"), _grp("branch"),
         db.drivers.count_documents({"created_at": {"$regex": "^" + now.strftime("%Y-%m")}}),
-        db.drivers.count_documents({"licence_expiry": {"$gte": today, "$lte": soon}}),
-        db.drivers.count_documents({"licence_expiry": {"$gt": "", "$lt": today}}),
+        db.drivers.count_documents({"licence_expiry": {"$gte": today, "$lte": soon}, "status": {"$nin": ["Rejected", "Relieved"]}}),
+        db.drivers.count_documents({"licence_expiry": {"$gt": "", "$lt": today}, "status": {"$nin": ["Rejected", "Relieved"]}}),
         db.drivers.find({}, _DSUM).sort("created_at", -1).to_list(8),
         db.drivers.find({"status": "Documents Submitted"}, _DSUM).sort("updated_at", -1).to_list(8),
     )
@@ -1833,6 +1990,8 @@ async def driver_decision(did: str, body: DriverDecisionBody,
     d = await db.drivers.find_one({"id": did})
     if not d:
         raise HTTPException(status_code=404, detail="Driver not found")
+    if d.get("status") != "Documents Submitted":
+        raise HTTPException(status_code=400, detail=f"Driver is {d.get('status')} - only submitted applications can be decided")
     ts = _dnow()
     new_status = mapping[body.decision]
     op = {"$set": {"status": new_status, "updated_at": ts,
@@ -1949,10 +2108,12 @@ async def staff_upload_driver_doc(did: str, doc_type: str = Form(...), file: Upl
         raise HTTPException(status_code=404, detail="Driver not found")
     if doc_type not in DRIVER_DOC_TYPES:
         raise HTTPException(status_code=400, detail="Invalid document type")
-    ctype = file.content_type or ""
+    ctype = _upload_ct(file)
     if not (ctype.startswith("image/") or ctype == "application/pdf"):
         raise HTTPException(status_code=400, detail="Only images or PDF allowed")
     data = await file.read()
+    if not data:
+        raise HTTPException(status_code=400, detail="The file is empty, please choose another")
     if len(data) > 10 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="File too large (max 10 MB)")
     old = (d.get("documents") or {}).get(doc_type)

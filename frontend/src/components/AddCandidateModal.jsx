@@ -11,7 +11,7 @@ import { AlertTriangle, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Link } from "react-router-dom";
 
-const BRANCHES = ["Tirupur", "Bangalore", "Coimbatore", "Chennai"];
+const BRANCHES = [...(process.env.REACT_APP_BRANCHES || "Tirupur,Bangalore,Coimbatore,Chennai").split(",").map((s) => s.trim()), "Other"];
 
 const EMPTY = { name: "", phone: "", email: "", designation: "", city: "", branch: "", source: "Naukri", current_salary: "", expected_salary: "", experience: "", remarks: "", assigned_hr_id: "", job_id: "", relevant_job: "" };
 

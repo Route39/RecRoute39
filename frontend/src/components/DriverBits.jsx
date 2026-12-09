@@ -1,4 +1,4 @@
-export const BRANCHES = ["Tirupur", "Bangalore", "Coimbatore", "Chennai"];
+export const BRANCHES = [...(process.env.REACT_APP_BRANCHES || "Tirupur,Bangalore,Coimbatore,Chennai").split(",").map((s) => s.trim()), "Other"];
 export const DRIVER_STATUSES = ["New", "Onboarding Sent", "Documents Submitted", "Verified", "Active", "Rejected", "Relieved"];
 const COLORS = {
   "New": "bg-slate-100 text-slate-700",
@@ -14,14 +14,14 @@ export function DriverStatus({ status }) {
 }
 export const DOC_LABELS = {
   photo: "Driver Photo", licence_front: "Driving Licence (Front)", licence_back: "Driving Licence (Back)",
-  badge: "Badge", aadhaar_front: "Aadhaar (Front)", aadhaar_back: "Aadhaar (Back)", pan: "PAN Card",
-  passbook: "Bank Passbook", police_verification: "Police Verification",
+  badge: "Badge", aadhaar_front: "Aadhaar / National ID (Front)", aadhaar_back: "Aadhaar / National ID (Back)", pan: "PAN / Tax ID",
+  passbook: "Bank Passbook / Statement", police_verification: "Police Verification",
 };
 export const FIELD_LABELS = {
   name: "Name", phone: "Mobile", alt_phone: "Alternate Mobile", branch: "Branch", address: "Address",
   dob: "Date of Birth", licence_no: "Licence No", licence_expiry: "Licence Expiry", badge_no: "Badge No",
-  aadhaar_no: "Aadhaar No", pan_no: "PAN No", bank_name: "Bank Name", bank_account: "Account No",
-  ifsc: "IFSC", emergency_name: "Emergency Contact", emergency_relation: "Relation",
+  aadhaar_no: "Aadhaar / National ID No", pan_no: "PAN / Tax ID No", bank_name: "Bank Name", bank_account: "Account No",
+  ifsc: "IFSC / SWIFT / IBAN", emergency_name: "Emergency Contact", emergency_relation: "Relation",
   emergency_phone: "Emergency Mobile", experience: "Experience", previous_platform: "Previous Platform", notes: "Notes",
 };
 export const SEL = "h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm";
@@ -39,7 +39,7 @@ export const waLink = (phone, name, token) =>
   `https://wa.me/91${phone}?text=${encodeURIComponent(`Hi ${name}, welcome to Route39! Please complete your driver onboarding here: ${onboardUrl(token)}`)}`;
 export const DOC_URL = (did, type) => `${process.env.REACT_APP_BACKEND_URL}/api/drivers/${did}/doc/${type}`;
 
-export const DIGIT_LIMITS = { phone: 10, alt_phone: 10, emergency_phone: 10, aadhaar_no: 12 };
+export const DIGIT_LIMITS = {};
 export const cleanVal = (k, v) => (DIGIT_LIMITS[k] ? String(v || "").replace(/\D/g, "").slice(0, DIGIT_LIMITS[k]) : v);
 export const lengthError = (obj, keys) => {
   for (const k of keys) {

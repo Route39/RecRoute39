@@ -72,9 +72,9 @@ export default function DriverApprovals() {
                 <div className="relative grid grid-cols-2 sm:grid-cols-3 gap-3 mt-4 text-sm">
                   <Cell label="Licence No" value={d.licence_no} />
                   <Cell label="Licence Expiry" value={fmtD(d.licence_expiry)} />
-                  <Cell label="Aadhaar" value={mask(d.aadhaar_no)} />
+                  <Cell label="ID No" value={mask(d.aadhaar_no)} />
                   <Cell label="Bank A/C" value={mask(d.bank_account)} />
-                  <Cell label="IFSC" value={d.ifsc} />
+                  <Cell label="IFSC / SWIFT" value={d.ifsc} />
                   <Cell label="Prev. Platform" value={d.previous_platform} />
                 </div>
 

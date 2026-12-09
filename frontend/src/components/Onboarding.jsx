@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, formatApiError, formatDateTime } from "@/lib/api";
+import { api, formatApiError, formatDateTime, copyText } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Loader2, Send, Copy, CheckCircle2, Clock, Upload, Download, FileText } from "lucide-react";
@@ -19,9 +19,9 @@ const LABELS = [
   ["experience_months", "Experience months"],
 ];
 const PROOFS = [
-  ["aadhaar", "Aadhaar card"],
-  ["pan", "PAN card"],
-  ["passbook", "Bank passbook"],
+  ["aadhaar", "Aadhaar / Passport / National ID"],
+  ["pan", "PAN / Tax ID"],
+  ["passbook", "Bank passbook (IFSC / SWIFT / IBAN)"],
   ["bank_statement", "Bank statement"],
 ];
 const PAYSLIPS = [
@@ -29,7 +29,7 @@ const PAYSLIPS = [
   ["payslip2", "Payslip – 2nd Last Month"],
   ["payslip3", "Payslip – 3rd Last Month"],
 ];
-const EXT = { "image/png": "png", "image/webp": "webp", "image/gif": "gif", "application/pdf": "pdf", "application/zip": "zip" };
+const EXT = { "image/jpeg": "jpg", "image/jpg": "jpg", "image/heic": "heic", "image/heif": "heif", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "application/pdf": "pdf", "application/zip": "zip" };
 const safe = (s) => (s || "file").replace(/[^a-z0-9]+/gi, "_").replace(/^_|_$/g, "");
 
 async function fetchFileBlob(fid) {
@@ -184,7 +184,7 @@ export function OnboardingView({ ob, canUpload = false, onChanged }) {
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        {PROOFS.map(([k, l]) => {
+        {PROOFS.filter(([k]) => experienced || k !== "bank_statement").map(([k, l]) => {
           const p = proofs[k] || {};
           return p.file_id ? (
             <DocCard key={k} fid={p.file_id} label={l} fileName={`${safe(ob.candidate_name)}_${safe(l)}`} />
@@ -213,7 +213,7 @@ export function OnboardingTab({ candidate, canSend }) {
   const [ob, setOb] = useState(undefined);
   const [busy, setBusy] = useState(false);
   const [link, setLink] = useState("");
-  const load = () => api.get("/onboarding").then((r) => setOb(r.data.find((o) => o.candidate_id === candidate.id) || null)).catch(() => setOb(null));
+  const load = () => api.get("/onboarding", { params: { candidate_id: candidate.id } }).then((r) => setOb(r.data[0] || null)).catch(() => setOb(null));
   useEffect(() => { load(); }, [candidate.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const send = async () => {
     setBusy(true);
@@ -233,7 +233,7 @@ export function OnboardingTab({ candidate, canSend }) {
       {showSend && (
         <div className="flex flex-wrap items-center gap-2">
           <Button onClick={send} disabled={busy} className="bg-emerald-600 hover:bg-emerald-700 gap-1.5">{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />} {ob ? "Resend on WhatsApp" : "Send Onboarding Link"}</Button>
-          {link && <Button variant="outline" onClick={() => { navigator.clipboard.writeText(link); toast.success("Link copied"); }} className="gap-1.5"><Copy className="w-4 h-4" /> Copy link</Button>}
+          {link && <Button variant="outline" onClick={() => { copyText(link); toast.success("Link copied"); }} className="gap-1.5"><Copy className="w-4 h-4" /> Copy link</Button>}
         </div>
       )}
       <OnboardingView ob={ob} canUpload={canSend} onChanged={load} />

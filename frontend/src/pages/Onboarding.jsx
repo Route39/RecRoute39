@@ -1,12 +1,15 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api, formatApiError, formatDateTime } from "@/lib/api";
+import { api, formatApiError, formatDateTime, copyText } from "@/lib/api";
 import { OnboardingView } from "@/components/Onboarding";
+import { useAuth } from "@/context/AuthContext";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 export default function OnboardingPage() {
-  const LINK_LOCATIONS = ["Bangalore", "Coimbatore", "Tirupur", "Chennai"];
+  const { role } = useAuth();
+  const canEdit = role === "hr" || role === "admin";
+  const LINK_LOCATIONS = (process.env.REACT_APP_BRANCHES || "Tirupur,Bangalore,Coimbatore,Chennai").split(",").map((s) => s.trim());
   const [linkLocation, setLinkLocation] = useState("");
   const COMMON_LINK = linkLocation
     ? `${window.location.origin}/onboard?location=${encodeURIComponent(linkLocation)}`
@@ -37,7 +40,7 @@ export default function OnboardingPage() {
     }
   };
 
-  const locations = ["All", "Bangalore", "Coimbatore", "Chennai", "Tirupur"];
+  const locations = ["All", ...(process.env.REACT_APP_BRANCHES || "Tirupur,Bangalore,Coimbatore,Chennai").split(",").map((s) => s.trim()), "Other"];
 
   const filteredRows = (rows || []).filter((o) => {
     const location = (o.answers?.location || "").trim();
@@ -67,7 +70,7 @@ export default function OnboardingPage() {
             <option value="">Select location</option>
             {LINK_LOCATIONS.map((l) => <option key={l} value={l}>{l}</option>)}
           </select>
-          <button type="button" onClick={() => { if (!linkLocation) { toast.error("Select a location first"); return; } navigator.clipboard.writeText(COMMON_LINK).then(() => toast.success("Link copied")); }} className="px-3 py-2 text-sm rounded-lg border border-slate-300 hover:bg-slate-50">Copy link</button>
+          <button type="button" onClick={() => { if (!linkLocation) { toast.error("Select a location first"); return; } copyText(COMMON_LINK).then(() => toast.success("Link copied")); }} className="px-3 py-2 text-sm rounded-lg border border-slate-300 hover:bg-slate-50">Copy link</button>
           <a href={`https://wa.me/?text=${encodeURIComponent("Hi, welcome to Route39! Please fill in your joining details here: " + COMMON_LINK)}`} target="_blank" rel="noreferrer" onClick={(e) => { if (!linkLocation) { e.preventDefault(); toast.error("Select a location first"); } }} className="px-3 py-2 text-sm rounded-lg bg-emerald-600 text-white hover:bg-emerald-700">Send on WhatsApp</a>
         </div>
       </div>
@@ -188,7 +191,7 @@ export default function OnboardingPage() {
                     </span>
 
                     <span className="flex items-center gap-4">
-                      <button type="button" onClick={(e) => { e.stopPropagation(); removeOnboarding(o); }} className="text-sm font-medium text-red-600 hover:text-red-700">Delete</button>
+                      {canEdit && <button type="button" onClick={(e) => { e.stopPropagation(); removeOnboarding(o); }} className="text-sm font-medium text-red-600 hover:text-red-700">Delete</button>}
                       <span className="text-sm font-medium text-blue-600">View Details →</span>
                     </span>
                   </div>
@@ -202,7 +205,7 @@ export default function OnboardingPage() {
       <Dialog open={!!sel} onOpenChange={(v) => !v && setSel(null)}>
         <DialogContent aria-describedby={undefined} className="bg-white max-w-4xl max-h-[90vh] overflow-y-auto">
           <DialogHeader><DialogTitle className="font-display">{sel?.candidate_name}</DialogTitle></DialogHeader>
-          {sel && <><OnboardingView ob={sel} canUpload onChanged={refresh} />{sel.candidate_id ? <Link to={`/candidates/${sel.candidate_id}`} className="text-sm text-blue-600 underline">Open candidate profile →</Link> : <span className="text-xs text-slate-400">Not matched to a candidate profile (phone number not found).</span>}</>}
+          {sel && <><OnboardingView ob={sel} canUpload={canEdit} onChanged={refresh} />{sel.candidate_id ? <Link to={`/candidates/${sel.candidate_id}`} className="text-sm text-blue-600 underline">Open candidate profile →</Link> : <span className="text-xs text-slate-400">Not matched to a candidate profile (phone number not found).</span>}</>}
         </DialogContent>
       </Dialog>
     </div>

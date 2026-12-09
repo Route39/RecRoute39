@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, formatDateTime } from "@/lib/api";
+import { api, formatDateTime, copyText } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { Skeleton, EmptyState, InitialsAvatar } from "@/components/Primitives";
 import { Input } from "@/components/ui/input";
@@ -33,7 +33,7 @@ export default function DriverOnboardingList() {
   const link = async (d, copyOnly) => {
     try {
       const r = await api.post(`/drivers/${d.id}/onboard-link`);
-      if (copyOnly) { await navigator.clipboard.writeText(onboardUrl(r.data.token)); toast.success("Link copied"); }
+      if (copyOnly) { await copyText(onboardUrl(r.data.token)); toast.success("Link copied"); }
       else window.open(waLink(r.data.phone, r.data.name, r.data.token), "_blank");
       load();
     } catch (e) { toast.error(errMsg(e)); }
@@ -115,8 +115,8 @@ export default function DriverOnboardingList() {
 
                 <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between">
                   <span className="flex items-center gap-3">
-                    {canEdit && <button type="button" onClick={(e) => { e.stopPropagation(); link(d, false); }} className="inline-flex items-center gap-1 text-sm font-medium text-emerald-600 hover:text-emerald-700"><Send className="w-3.5 h-3.5" />WhatsApp</button>}
-                    {canEdit && <button type="button" onClick={(e) => { e.stopPropagation(); link(d, true); }} className="inline-flex items-center gap-1 text-sm font-medium text-slate-500 hover:text-slate-700"><Copy className="w-3.5 h-3.5" />Copy</button>}
+                    {canEdit && !["Verified", "Active", "Rejected", "Relieved"].includes(d.status) && <button type="button" onClick={(e) => { e.stopPropagation(); link(d, false); }} className="inline-flex items-center gap-1 text-sm font-medium text-emerald-600 hover:text-emerald-700"><Send className="w-3.5 h-3.5" />WhatsApp</button>}
+                    {canEdit && !["Verified", "Active", "Rejected", "Relieved"].includes(d.status) && <button type="button" onClick={(e) => { e.stopPropagation(); link(d, true); }} className="inline-flex items-center gap-1 text-sm font-medium text-slate-500 hover:text-slate-700"><Copy className="w-3.5 h-3.5" />Copy</button>}
                   </span>
                   <span className="text-sm font-medium text-blue-600">View Details →</span>
                 </div>

@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { api, timeAgo } from "@/lib/api";
+import { api, timeAgo, copyText } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import { Skeleton, InitialsAvatar } from "@/components/Primitives";
 import { Input } from "@/components/ui/input";
@@ -39,7 +39,9 @@ const today = () => new Date().toISOString().slice(0, 10);
 
 function licenceState(exp) {
   if (!exp) return { text: "Not given", cls: "text-slate-400" };
-  const days = Math.ceil((new Date(exp) - new Date()) / 86400000);
+  const [y, m, dd] = String(exp).slice(0, 10).split("-").map(Number);
+  const t0 = new Date(); t0.setHours(0, 0, 0, 0);
+  const days = Math.round((new Date(y, (m || 1) - 1, dd || 1) - t0) / 86400000);
   if (isNaN(days)) return { text: exp, cls: "text-slate-700" };
   if (days < 0) return { text: `Expired ${fmtDate(exp)}`, cls: "text-red-600" };
   if (days <= 30) return { text: `${fmtDate(exp)} · ${days}d left`, cls: "text-amber-600" };
@@ -95,7 +97,7 @@ export default function DriverProfile() {
   const sendLink = async (copyOnly) => {
     try {
       const r = await api.post(`/drivers/${id}/onboard-link`);
-      if (copyOnly) { await navigator.clipboard.writeText(onboardUrl(r.data.token)); toast.success("Onboarding link copied"); }
+      if (copyOnly) { await copyText(onboardUrl(r.data.token)); toast.success("Onboarding link copied"); }
       else window.open(waLink(r.data.phone, r.data.name, r.data.token), "_blank");
       load();
     } catch (e) { toast.error(errMsg(e)); }

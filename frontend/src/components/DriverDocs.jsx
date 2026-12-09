@@ -1,8 +1,8 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { Upload, Camera, Eye, Download, Trash2, Loader2, FileText, ImagePlus, CheckCircle2, AlertCircle, CircleDashed, RefreshCw, Star } from "lucide-react";
 import { toast } from "sonner";
-import { DOC_LABELS, DOC_URL, errMsg } from "@/components/DriverBits";
+import { DOC_LABELS, errMsg } from "@/components/DriverBits";
 
 const REQUIRED = ["photo", "licence_front", "aadhaar_front", "passbook"];
 const ICON_BTN = "inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50 transition";
@@ -50,7 +50,20 @@ function DocCard({ driver, type, canEdit, onChange }) {
   const reason = (driver.doc_reasons || {})[type];
   const required = REQUIRED.includes(type);
   const isImage = doc && (doc.content_type || "").startsWith("image/");
-  const src = doc ? `${DOC_URL(driver.id, type)}?v=${encodeURIComponent(doc.uploaded_at || "")}` : "";
+  const [src, setSrc] = useState("");
+  useEffect(() => {
+    if (!doc) { setSrc(""); return undefined; }
+    let alive = true; let obj = "";
+    api.get(`/drivers/${driver.id}/doc/${type}`, { responseType: "blob" })
+      .then((r) => { obj = URL.createObjectURL(r.data); if (alive) setSrc(obj); else URL.revokeObjectURL(obj); })
+      .catch(() => { if (alive) setSrc(""); });
+    return () => { alive = false; if (obj) URL.revokeObjectURL(obj); };
+  }, [driver.id, type, doc?.file_id, doc?.uploaded_at]); // eslint-disable-line react-hooks/exhaustive-deps
+  const saveFile = () => {
+    if (!src) return toast.error("File is still loading, try again");
+    const a = document.createElement("a"); a.href = src; a.download = doc.filename || type;
+    document.body.appendChild(a); a.click(); a.remove();
+  };
 
   const upload = async (file) => {
     if (!file) return;
@@ -130,7 +143,7 @@ function DocCard({ driver, type, canEdit, onChange }) {
           {doc && (
             <>
               <a className={ICON_BTN} href={src} target="_blank" rel="noreferrer" title="View"><Eye className="w-4 h-4" /></a>
-              <a className={ICON_BTN} href={`${DOC_URL(driver.id, type)}?download=1`} title="Download"><Download className="w-4 h-4" /></a>
+              <button type="button" className={ICON_BTN} onClick={saveFile} title="Download"><Download className="w-4 h-4" /></button>
             </>
           )}
           {canEdit && (

@@ -17,6 +17,7 @@ import OnboardingPage from "@/pages/Onboarding";
 import Drivers from "@/pages/Drivers";
 import DriverProfile from "@/pages/DriverProfile";
 import DriverOnboardForm from "@/pages/DriverOnboardForm";
+import DriverRegister from "./pages/DriverRegister";
 import DriverDashboard from "@/pages/DriverDashboard";
 import DriverApprovals from "@/pages/DriverApprovals";
 import DriverMonitoring from "@/pages/DriverMonitoring";
@@ -41,7 +42,8 @@ function AppRoutes() {
       <Route path="/reset-password" element={<ResetPassword />} />
       <Route path="/onboard" element={<OnboardForm />} />
       <Route path="/onboard/:token" element={<OnboardForm />} />
-      <Route path="/driver-onboard/:token" element={<DriverOnboardForm />} />
+      <Route path="/driver-onboard" element={<DriverRegister />} />
+          <Route path="/driver-onboard/:token" element={<DriverOnboardForm />} />
       <Route path="/dashboard" element={<Protected><Dashboard /></Protected>} />
       <Route path="/candidates" element={<Protected><Candidates /></Protected>} />
       <Route path="/candidates/:id" element={<Protected><CandidateProfile /></Protected>} />
@@ -66,13 +68,14 @@ function AppRoutes() {
 export default function App() {
   // STANDALONE_ONBOARD: the shared onboarding link renders with NO auth provider,
   // so it never calls /auth/me and can never redirect to /login.
-  if (/^\/onboard(\/|$)/.test(window.location.pathname)) {
+  if (/^\/(driver-)?onboard(\/|$)/.test(window.location.pathname)) {
     return (
       <BrowserRouter>
         <Toaster position="top-right" richColors />
         <Routes>
           <Route path="/onboard" element={<OnboardForm />} />
           <Route path="/onboard/:token" element={<OnboardForm />} />
+          <Route path="/driver-onboard" element={<DriverRegister />} />
           <Route path="/driver-onboard/:token" element={<DriverOnboardForm />} />
         </Routes>
       </BrowserRouter>

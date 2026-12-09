@@ -177,7 +177,7 @@ function AddDriverModal({ open, onOpenChange, onCreated }) {
 
   const submit = async () => {
     if (!f.name.trim()) return toast.error("Enter driver name");
-    if (f.phone.length !== 10) return toast.error("Mobile must be exactly 10 digits");
+    if (String(f.phone).replace(/\D/g, "").length < 10 || String(f.phone).replace(/\D/g, "").length > 15) return toast.error("Enter a valid mobile number (10-15 digits)");
     { const le = lengthError(f, ["alt_phone"]); if (le) return toast.error(le); }
     if (!f.branch) return toast.error("Select a branch");
     setSaving(true);

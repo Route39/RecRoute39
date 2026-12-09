@@ -31,9 +31,9 @@ const FIELDS = [
 
 // Always required — photo upload only
 const PROOFS = [
-  { key: "aadhaar", label: "Aadhaar card" },
-  { key: "pan", label: "PAN card" },
-  { key: "passbook", label: "Bank passbook" },
+  { key: "aadhaar", label: "Aadhaar / Passport / National ID" },
+  { key: "pan", label: "PAN / Tax ID" },
+  { key: "passbook", label: "Bank passbook (IFSC / SWIFT / IBAN)" },
   ...(SHOW_BANK_STATEMENT ? [{ key: "bank_statement", label: "Bank statement" }] : []),
 ];
 
@@ -109,7 +109,11 @@ function ProofField({ pr, value, onChange, token, error, allowNA = true }) {
           </div>
           {busy && <Loader2 className="w-4 h-4 animate-spin text-[#d62828]" />}
         </div>
-        {!done ? (
+        {!done && value.na ? (
+          <div className="mt-3">
+            <input type="text" value={value.reason || ""} onChange={(e) => onChange({ na: true, reason: e.target.value })} placeholder="Why is this not available? (e.g. applied, will share later)" className="w-full h-11 rounded-xl border-[1.5px] border-slate-200 bg-white px-3 text-[13.5px]" />
+          </div>
+        ) : !done ? (
           <div className="flex gap-2 mt-3">
             <button type="button" disabled={busy} onClick={() => galleryRef.current?.click()} className={btn}><Upload className="w-4 h-4" /> Upload</button>
             <button type="button" disabled={busy} onClick={() => cameraRef.current?.click()} className={btn}><Camera className="w-4 h-4" /> Camera</button>
@@ -117,11 +121,17 @@ function ProofField({ pr, value, onChange, token, error, allowNA = true }) {
         ) : (
           <div className="flex gap-2 mt-3">
             <button type="button" onClick={openIt} className={act}>Open</button>
-            <button type="button" onClick={() => { setUpErr(""); onChange({}); }} className={act + " text-[#d62828] border-red-200"}>Remove</button>
+            <button type="button" onClick={() => { setUpErr(""); if (value.preview) URL.revokeObjectURL(value.preview); onChange({}); }} className={act + " text-[#d62828] border-red-200"}>Remove</button>
           </div>
         )}
         <input ref={galleryRef} type="file" accept="image/*,application/pdf,.pdf,.zip,application/zip,application/x-zip-compressed" className="hidden" onChange={(e) => { upload(e.target.files[0]); e.target.value = ""; }} />
         <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => { upload(e.target.files[0]); e.target.value = ""; }} />
+        {allowNA && !done && (
+          <label className="flex items-center gap-2 mt-2.5 text-[13px] font-semibold text-slate-600">
+            <input type="checkbox" className="w-4 h-4 accent-[#d62828]" checked={!!value.na} onChange={(e) => onChange(e.target.checked ? { na: true, reason: "" } : {})} />
+            Not available right now
+          </label>
+        )}
         {err && <p className="text-xs font-semibold text-[#d62828] mt-2">{err}</p>}
       </div>
       {viewOpen && value.preview && (
@@ -136,6 +146,8 @@ function ProofField({ pr, value, onChange, token, error, allowNA = true }) {
   );
 }
 
+const cleanPhone = (v) => { const d = String(v || "").replace(/\D/g, ""); return d.length > 10 ? d.slice(-10) : d; };
+
 export default function OnboardForm() {
   const { token } = useParams();
   const [state, setState] = useState("loading");
@@ -148,6 +160,27 @@ export default function OnboardForm() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [step, setStep] = useState(0);
   const [sameWa, setSameWa] = useState(false);
+  const DRAFT_KEY = `onboard_draft_${token || "open"}`;
+  const draftLoaded = useRef(false);
+  useEffect(() => {
+    if (state !== "form" || draftLoaded.current) return;
+    draftLoaded.current = true;
+    try {
+      const d = JSON.parse(localStorage.getItem(DRAFT_KEY) || "null");
+      if (d && d.form) {
+        setForm((f) => ({ ...f, ...d.form }));
+        setProofs(d.proofs || {});
+        if (typeof d.sameWa === "boolean") setSameWa(d.sameWa);
+        if (typeof d.step === "number") setStep(d.step);
+      }
+    } catch (e) { /* ignore broken draft */ }
+  }, [state]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (state !== "form" || !draftLoaded.current) return;
+    const lite = {};
+    Object.entries(proofs).forEach(([k, v]) => { lite[k] = { file_id: v.file_id, name: v.name, na: v.na, reason: v.reason }; });
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify({ form, proofs: lite, sameWa, step })); } catch (e) { /* storage full / blocked */ }
+  }, [form, proofs, sameWa, step, state]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const experienced = isExperienced(form);
   const proofList = PROOFS.filter((x) => experienced || x.key !== "bank_statement");
@@ -156,12 +189,12 @@ export default function OnboardForm() {
   useEffect(() => {
     if (!token) { setState("form"); return; }
     api.get(`/public/onboarding/${token}`)
-      .then((r) => { setForm((f) => ({ ...f, ...r.data, whatsapp: r.data.contact || "", ...(getUrlLocation() ? { location: getUrlLocation() } : {}) })); setState("form"); })
+      .then((r) => { if (!r.data.whatsapp || cleanPhone(r.data.whatsapp) === cleanPhone(r.data.contact)) setSameWa(true); setForm((f) => ({ ...f, ...r.data, contact: cleanPhone(r.data.contact), whatsapp: cleanPhone(r.data.whatsapp || r.data.contact), ...(getUrlLocation() ? { location: getUrlLocation() } : {}) })); setState("form"); })
       .catch((e) => { setErrorMsg(formatApiError(e.response?.data?.detail)); setState("error"); });
   }, [token]);
 
   const setField = (f, v) => {
-    if (f.type === "tel") v = v.replace(/\D/g, "").slice(0, 10);
+    if (f.type === "tel") v = v.replace(/[^\d+]/g, "").slice(0, 16);
     if (f.type === "years") {
       v = v.replace(/[^\d.]/g, "");
       const i = v.indexOf(".");
@@ -182,11 +215,12 @@ export default function OnboardForm() {
     visibleFields.forEach((f) => {
       const v = (form[f.key] || "").trim();
       if (f.required && !v) e[f.key] = f.type === "select" ? "Please choose an option" : "This field is required";
-      else if (f.type === "tel" && v.length !== 10) e[f.key] = "Enter a valid 10-digit number";
+      else if (f.type === "tel" && (v.replace(/\D/g, "").length < 10 || v.replace(/\D/g, "").length > 15)) e[f.key] = "Enter a valid mobile number (10-15 digits)";
       else if (f.type === "email" && v && !/^\S+@\S+\.\S+$/.test(v)) e[f.key] = "Enter a valid email";
-      else if (f.type === "years" && (!(parseFloat(v) > 0) || parseFloat(v) > 60)) e[f.key] = "Enter valid years of experience (e.g. 2 or 2.5)";
+      else if (f.type === "years" && (v === "" || isNaN(parseFloat(v)) || parseFloat(v) < 0 || parseFloat(v) > 60)) e[f.key] = "Enter valid years of experience (e.g. 2 or 2.5)";
       else if (f.key === "experience_months" && (v === "" || parseInt(v, 10) < 0 || parseInt(v, 10) > 11)) e[f.key] = "Select valid months of experience";
     });
+    if (experienced && !e.experience_years && !e.experience_months && parseFloat(form.experience_years || 0) === 0 && parseInt(form.experience_months || "0", 10) === 0) e.experience_months = "Experience must be at least 1 month";
     if (form.emergency_relationship === "Other" && !(form.relationship_other || "").trim()) e.emergency_relationship = "Please type the relationship";
     proofList.forEach((p) => {
       const v = proofs[p.key] || {};
@@ -240,6 +274,7 @@ export default function OnboardForm() {
         emergency_relationship: form.emergency_relationship === "Other" ? form.relationship_other.trim() : form.emergency_relationship,
         proofs: clean,
       });
+      try { localStorage.removeItem(DRAFT_KEY); } catch (e) { /* ignore */ }
       setState("done"); window.scrollTo(0, 0);
     } catch (err) { setSubmitErr(formatApiError(err.response?.data?.detail)); } finally { setBusy(false); }
   };
@@ -313,7 +348,7 @@ export default function OnboardForm() {
         </>
       ) : (
         <>
-          <Input className={INPUT_CLS} value={form[f.key]} placeholder={f.type === "years" ? "e.g. 2 or 2.5" : f.type === "tel" ? "10-digit mobile" : "Your answer"} inputMode={f.type === "tel" ? "numeric" : f.type === "years" ? "decimal" : undefined} type={f.type === "email" ? "email" : "text"} onChange={(e) => setField(f, e.target.value)} />
+          <Input className={INPUT_CLS} value={form[f.key]} placeholder={f.type === "years" ? "e.g. 2 or 2.5" : f.type === "tel" ? "Mobile (add country code if outside India)" : "Your answer"} inputMode={f.type === "tel" ? "tel" : f.type === "years" ? "decimal" : undefined} type={f.type === "email" ? "email" : "text"} onChange={(e) => setField(f, e.target.value)} />
           {f.key === "whatsapp" && (
             <label className="flex items-center gap-2 text-[13px] text-slate-500 mt-2.5">
               <input type="checkbox" className="w-4 h-4 accent-[#d62828]" checked={sameWa} onChange={(e) => { setSameWa(e.target.checked); if (e.target.checked) setForm((x) => ({ ...x, whatsapp: x.contact })); }} />
@@ -364,6 +399,16 @@ export default function OnboardForm() {
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm p-6">
             <div className="text-lg font-extrabold text-slate-900">Confirm submission</div>
             <p className="text-sm text-slate-600 mt-2">Have you filled in all the details correctly? You cannot edit the form after submitting.</p>
+            <div className="mt-3 max-h-60 overflow-y-auto rounded-xl bg-slate-50 border border-slate-200 p-3 text-[13px] space-y-1">
+              {[["Name", form.name], ["Contact", form.contact], ["WhatsApp", form.whatsapp], ["Email", form.email || "—"], ["Emergency contact", form.emergency_contact], ["Relationship", form.emergency_relationship === "Other" ? form.relationship_other : form.emergency_relationship], ["Location", form.location], ["Experience", experienced ? `${form.experience_years || 0} yrs ${form.experience_months || 0} mths` : form.experience]].map(([k, v]) => (
+                <div key={k} className="flex justify-between gap-3"><span className="text-slate-500">{k}</span><span className="font-semibold text-slate-900 text-right break-all">{v}</span></div>
+              ))}
+              <div className="border-t border-slate-200 pt-1.5 mt-1.5">
+                {[...proofList, ...(experienced ? PAYSLIPS : [])].map((p) => { const v = proofs[p.key] || {}; return (
+                  <div key={p.key} className="flex justify-between gap-3"><span className="text-slate-500">{p.label}</span><span className={`font-semibold ${v.file_id ? "text-emerald-700" : "text-amber-700"}`}>{v.file_id ? "✓ Uploaded" : "Not available"}</span></div>
+                ); })}
+              </div>
+            </div>
             <div className="flex justify-between gap-3 mt-6">
               <button type="button" onClick={() => setConfirmOpen(false)} className="h-11 px-5 rounded-xl border-[1.5px] border-slate-200 font-bold">Review</button>
               <button type="button" onClick={doSubmit} className="h-11 px-5 rounded-xl bg-[#d62828] text-white font-bold">Confirm & Submit</button>

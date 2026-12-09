@@ -9,7 +9,7 @@ import { api, SOURCES, formatApiError } from "@/lib/api";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
-const BRANCHES = ["Tirupur", "Bangalore", "Coimbatore", "Chennai"];
+const BRANCHES = [...(process.env.REACT_APP_BRANCHES || "Tirupur,Bangalore,Coimbatore,Chennai").split(",").map((s) => s.trim()), "Other"];
 
 // Builds the editable form state from an existing candidate record.
 // Mirrors the exact field set of AddCandidateModal.jsx.

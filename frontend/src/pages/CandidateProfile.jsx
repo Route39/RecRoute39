@@ -95,7 +95,7 @@ export default function CandidateProfile() {
     } catch (e) { toast.error("Action failed"); } finally { setBusy(false); }
   };
 
-  const resumeLink = c.resume ? `${RESUME_URL(id)}?auth=` : null;
+  const resumeLink = c.resume ? RESUME_URL(id) : null;
   const history = [...(c.status_history || [])];
 
   return (
@@ -219,7 +219,7 @@ export default function CandidateProfile() {
                 </div>
                 <div className="flex gap-2">
                   <a href={resumeLink} target="_blank" rel="noreferrer" data-testid="resume-view-button"><Button variant="outline" className="gap-1.5"><FileText className="w-4 h-4" /> View</Button></a>
-                  <a href={resumeLink} download data-testid="resume-download-button"><Button className="bg-blue-600 hover:bg-blue-700 gap-1.5"><Download className="w-4 h-4" /> Download</Button></a>
+                  <a href={`${resumeLink}?download=1`} download data-testid="resume-download-button"><Button className="bg-blue-600 hover:bg-blue-700 gap-1.5"><Download className="w-4 h-4" /> Download</Button></a>
                   {isHR && <Button variant="ghost" onClick={() => fileRef.current?.click()} data-testid="resume-replace-button">Replace</Button>}
                 </div>
               </div>

@@ -70,8 +70,8 @@ export default function Login() {
 
           <form onSubmit={submit} className="space-y-4">
             <div className="space-y-1.5">
-              <Label>Mobile Number</Label>
-              <Input data-testid="login-email-input" type="tel" inputMode="numeric" maxLength={10} value={email} onChange={(e) => setEmail(e.target.value.replace(/\D/g, "").slice(0, 10))} placeholder="Enter 10-digit mobile number" required />
+              <Label>Mobile number or email</Label>
+              <Input data-testid="login-email-input" type="text" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Mobile number (with country code) or email" required />
             </div>
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
